@@ -438,20 +438,21 @@ browser-e2e-coverage-reporter/
 │   └── release.yml            # v* タグ / 手動実行で @himenon 7 パッケージを pnpm publish + GitHub Release 作成
 ├── scripts/
 │   └── build-npm-packages.sh  # 6 プラットフォーム (darwin/linux/win32 × arm64/x64) Go バイナリ npm パッケージ生成
-├── go.mod                     # ゼロ外部依存（Go 標準ライブラリのみ）
-├── cmd/
-│   └── pwcov/                 # Go CLI 本体 (finalize / merge / version)
-├── internal/
-│   ├── model/                 # CoverageIR, FileCoverage, ProjectCounts, EnvCount, スコア算出
-│   ├── cdp/                   # Node --inspect 用 Pure-Go RFC 6455 CDP WebSocket クライアント
-│   ├── v8ingest/              # CSR JSONL ストリーム受信・NODE_V8_COVERAGE 読込 & PID 重複排除
-│   ├── merger/                # ユニークチャンク単位のネストバイト区間マージ (Project × Env ベクタ)
-│   ├── sourcemap/             # 並列 VLQ SourceMap v3 デコーダ & Next.js / Monorepo パス正規化
-│   ├── workspace/             # Monorepo パッケージ自動検出 (pnpm-workspace.yaml / package.json)
-│   ├── astgrid/               # TS/TSX/JS 高速スキャナ (Lines / Functions / Branches & 0% ファイル抽出)
-│   ├── shard/                 # Gzip 圧縮 IR (.cov.gz) 読み書き & 可換・結合的 Shard マージ
-│   └── report/                # 静的インタラクティブ HTML / Markdown / JSON / LCOV / Cobertura 生成
 └── packages/
+    ├── pwcov/                 # Go コアエンジン (go.mod, ゼロ外部依存・Go 標準ライブラリのみ)
+    │   ├── go.mod
+    │   ├── cmd/
+    │   │   └── pwcov/         # Go CLI 本体 (finalize / merge / version)
+    │   └── internal/
+    │       ├── model/         # CoverageIR, FileCoverage, ProjectCounts, EnvCount, スコア算出
+    │       ├── cdp/           # Node --inspect 用 Pure-Go RFC 6455 CDP WebSocket クライアント
+    │       ├── v8ingest/      # CSR JSONL ストリーム受信・NODE_V8_COVERAGE 読込 & PID 重複排除
+    │       ├── merger/        # ユニークチャンク単位のネストバイト区間マージ (Project × Env ベクタ)
+    │       ├── sourcemap/     # 並列 VLQ SourceMap v3 デコーダ & Next.js / Monorepo パス正規化
+    │       ├── workspace/     # Monorepo パッケージ自動検出 (pnpm-workspace.yaml / package.json)
+    │       ├── astgrid/       # TS/TSX/JS 高速スキャナ (Lines / Functions / Branches & 0% ファイル抽出)
+    │       ├── shard/         # Gzip 圧縮 IR (.cov.gz) 読み書き & 可換・結合的 Shard マージ
+    │       └── report/        # 静的インタラクティブ HTML / Markdown / JSON / LCOV / Cobertura 生成
     └── playwright/            # @himenon/browser-e2e-coverage-reporter (薄い TS Fixture, Reporter, bin/pwcov.mjs)
 ```
 

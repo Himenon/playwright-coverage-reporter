@@ -19,13 +19,16 @@ jobs:
       - uses: jdx/mise-action@v5
 
       - name: Run go vet
+        working-directory: packages/pwcov
         run: go vet ./...
 
       - name: Run Go unit & integration tests with race detector
+        working-directory: packages/pwcov
         run: go test -race -v -coverprofile=coverage.out ./...
 
       - name: Build pwcov binary
-        run: go build -o bin/pwcov ./cmd/pwcov
+        working-directory: packages/pwcov
+        run: go build -o ../../bin/pwcov ./cmd/pwcov
 
       - name: Verify pwcov CLI
         run: ./bin/pwcov version

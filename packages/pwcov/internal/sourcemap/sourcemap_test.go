@@ -4,9 +4,9 @@ import (
 	"encoding/base64"
 	"testing"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/astgrid"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/merger"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/model"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/astgrid"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/merger"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
 )
 
 func TestNormalizeSourcePathNextJSAndMonorepo(t *testing.T) {

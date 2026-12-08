@@ -20,7 +20,7 @@
 
 1. **TypeScript と Go の責務境界を崩さない**
    - TypeScript 側（`packages/playwright`）は Playwright の Fixture / Reporter 連携と Go プロセスへの軽量 IPC 送信のみに限定し、薄く保ってください。
-   - V8 カバレッジ区間マージ、SourceMap VLQ デコード、TS/TSX ソース走査、Shard 統合、各種レポート出力などの CPU / メモリ負荷が高い処理は、すべて **Go コアエンジン（`cmd/pwcov`, `internal/`）** 側に実装してください。
+   - V8 カバレッジ区間マージ、SourceMap VLQ デコード、TS/TSX ソース走査、Shard 統合、各種レポート出力などの CPU / メモリ負荷が高い処理は、すべて **Go コアエンジン（`packages/pwcov/`）** 側に実装してください。
 
 2. **高速性の維持（`O(N_chunks)` 原則）**
    - テストケースごと（`O(N_tests)`）に SourceMap を解決してはいけません。

@@ -33,9 +33,13 @@ for entry in "${TARGETS[@]}"; do
   echo "Building ${PKG_NAME}@${VERSION} (${GOOS}/${GOARCH})..."
   mkdir -p "${PKG_DIR}/bin"
 
-  CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
-    -o "${PKG_DIR}/bin/${BIN_NAME}" ./cmd/pwcov
+  OUT_ABS="$(cd "${PKG_DIR}/bin" && pwd)/${BIN_NAME}"
+  (
+    cd "${ROOT_DIR}/packages/pwcov"
+    CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+      go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
+      -o "${OUT_ABS}" ./cmd/pwcov
+  )
 
   if [ -z "$EXT" ]; then
     chmod +x "${PKG_DIR}/bin/${BIN_NAME}"

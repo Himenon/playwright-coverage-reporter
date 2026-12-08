@@ -41,6 +41,7 @@ jobs:
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Verify Go core engine
+        working-directory: packages/pwcov
         run: |
           go vet ./...
           go test -race -count=1 ./...

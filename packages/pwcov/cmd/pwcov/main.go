@@ -9,15 +9,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/astgrid"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/cdp"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/merger"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/model"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/report"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/shard"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/sourcemap"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/v8ingest"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/workspace"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/astgrid"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/cdp"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/merger"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/report"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/shard"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/sourcemap"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/v8ingest"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/workspace"
 )
 
 // version is overridden at release build time via -ldflags "-X main.version=...".

@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/model"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
 )
 
 // Resolver maps normalized Monorepo-relative POSIX file paths to WorkspaceProjects.

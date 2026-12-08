@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/model"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
 )
 
 func TestShardRoundTripAndOrderIndependentMerge(t *testing.T) {

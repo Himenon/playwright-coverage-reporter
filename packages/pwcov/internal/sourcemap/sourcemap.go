@@ -13,9 +13,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/merger"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/model"
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/workspace"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/merger"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/workspace"
 )
 
 // RawSourceMap represents standard Source Map Revision 3 JSON.

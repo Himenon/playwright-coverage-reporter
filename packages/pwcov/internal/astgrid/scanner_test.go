@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/internal/workspace"
+	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/workspace"
 )
 
 func TestScanSourceExtractsLinesFunctionsBranchesAndSkipsTypes(t *testing.T) {
