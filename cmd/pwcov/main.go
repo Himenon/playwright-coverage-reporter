@@ -20,7 +20,8 @@ import (
 	"github.com/Himenon/browser-e2e-coverage-reporter/internal/workspace"
 )
 
-const version = "0.1.0"
+// version is overridden at release build time via -ldflags "-X main.version=...".
+var version = "0.1.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

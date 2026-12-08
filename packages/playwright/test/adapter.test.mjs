@@ -1,15 +1,47 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildFinalizeArgs, withCoverageReporter } from '../dist/index.js';
+import {
+  buildFinalizeArgs,
+  getPlatformPackageName,
+  withCoverageReporter,
+} from '../dist/index.js';
 
-test('withCoverageReporter returns Playwright reporter tuple', () => {
+test('withCoverageReporter returns @himenon Playwright reporter tuple', () => {
   const opts = {
     rootDir: '../..',
     appRoot: 'apps/web',
     outputDir: './coverage',
   };
   const tuple = withCoverageReporter(opts);
-  assert.deepEqual(tuple, ['@pwcov/playwright', opts]);
+  assert.deepEqual(tuple, ['@himenon/browser-e2e-coverage-reporter', opts]);
+});
+
+test('getPlatformPackageName maps supported os/arch pairs to @himenon packages', () => {
+  assert.equal(
+    getPlatformPackageName('darwin', 'arm64'),
+    '@himenon/browser-e2e-coverage-reporter-darwin-arm64',
+  );
+  assert.equal(
+    getPlatformPackageName('darwin', 'x64'),
+    '@himenon/browser-e2e-coverage-reporter-darwin-x64',
+  );
+  assert.equal(
+    getPlatformPackageName('linux', 'x64'),
+    '@himenon/browser-e2e-coverage-reporter-linux-x64',
+  );
+  assert.equal(
+    getPlatformPackageName('linux', 'arm64'),
+    '@himenon/browser-e2e-coverage-reporter-linux-arm64',
+  );
+  assert.equal(
+    getPlatformPackageName('win32', 'x64'),
+    '@himenon/browser-e2e-coverage-reporter-win32-x64',
+  );
+  assert.equal(
+    getPlatformPackageName('win32', 'arm64'),
+    '@himenon/browser-e2e-coverage-reporter-win32-arm64',
+  );
+  assert.equal(getPlatformPackageName('freebsd', 'x64'), null);
 });
 
 test('buildFinalizeArgs produces shard artifact flags when sharded', () => {

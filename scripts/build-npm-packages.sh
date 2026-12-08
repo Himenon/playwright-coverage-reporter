@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="${1:-0.1.0}"
+VERSION="${VERSION#v}"
+OUT_BASE="${2:-dist/npm}"
+SCOPE="@himenon"
+BASE_NAME="browser-e2e-coverage-reporter"
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
+
+rm -rf "$OUT_BASE"
+mkdir -p "$OUT_BASE"
+
+# Format: GOOS GOARCH NODE_OS NODE_CPU BIN_EXT
+TARGETS=(
+  "darwin arm64 darwin arm64 "
+  "darwin amd64 darwin x64 "
+  "linux arm64 linux arm64 "
+  "linux amd64 linux x64 "
+  "windows arm64 win32 arm64 .exe"
+  "windows amd64 win32 x64 .exe"
+)
+
+for entry in "${TARGETS[@]}"; do
+  read -r GOOS GOARCH NODE_OS NODE_CPU EXT <<< "$entry"
+  PKG_SLUG="${NODE_OS}-${NODE_CPU}"
+  PKG_NAME="${SCOPE}/${BASE_NAME}-${PKG_SLUG}"
+  PKG_DIR="${OUT_BASE}/${PKG_SLUG}"
+  BIN_NAME="pwcov${EXT}"
+
+  echo "Building ${PKG_NAME}@${VERSION} (${GOOS}/${GOARCH})..."
+  mkdir -p "${PKG_DIR}/bin"
+
+  CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
+    -o "${PKG_DIR}/bin/${BIN_NAME}" ./cmd/pwcov
+
+  if [ -z "$EXT" ]; then
+    chmod +x "${PKG_DIR}/bin/${BIN_NAME}"
+  fi
+
+  cat > "${PKG_DIR}/package.json" <<EOF
+{
+  "name": "${PKG_NAME}",
+  "version": "${VERSION}",
+  "description": "Prebuilt Go core binary (${NODE_OS}/${NODE_CPU}) for ${SCOPE}/${BASE_NAME}",
+  "license": "MIT",
+  "author": "Himenon",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Himenon/browser-e2e-coverage-reporter.git"
+  },
+  "homepage": "https://github.com/Himenon/browser-e2e-coverage-reporter#readme",
+  "os": ["${NODE_OS}"],
+  "cpu": ["${NODE_CPU}"],
+  "preferUnplugged": true,
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bin/${BIN_NAME}"
+  ]
+}
+EOF
+done
+
+echo "Generated all platform npm packages under ${OUT_BASE} for version ${VERSION}."

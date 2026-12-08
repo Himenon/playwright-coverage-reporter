@@ -1,7 +1,32 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import type { CoverageReporterOptions } from './types.js';
+
+export const PACKAGE_SCOPE = '@himenon';
+export const PACKAGE_BASE_NAME = 'browser-e2e-coverage-reporter';
+
+const require = createRequire(import.meta.url);
+
+/**
+ * Returns the platform-specific npm optionalDependency package name for the given os/arch.
+ */
+export function getPlatformPackageName(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string | null {
+  const supportedPlatforms: Record<string, string[]> = {
+    darwin: ['arm64', 'x64'],
+    linux: ['arm64', 'x64'],
+    win32: ['arm64', 'x64'],
+  };
+  const archs = supportedPlatforms[platform];
+  if (!archs || !archs.includes(arch)) {
+    return null;
+  }
+  return `${PACKAGE_SCOPE}/${PACKAGE_BASE_NAME}-${platform}-${arch}`;
+}
 
 export function resolveBinaryPath(explicit?: string): string {
   if (explicit && existsSync(explicit)) {
@@ -10,11 +35,28 @@ export function resolveBinaryPath(explicit?: string): string {
   if (process.env.PWCOV_BIN && existsSync(process.env.PWCOV_BIN)) {
     return process.env.PWCOV_BIN;
   }
-  const localBin = resolve(process.cwd(), 'bin', process.platform === 'win32' ? 'pwcov.exe' : 'pwcov');
+
+  const binName = process.platform === 'win32' ? 'pwcov.exe' : 'pwcov';
+
+  // Resolve prebuilt Go binary from installed platform optionalDependency package.
+  const platformPkg = getPlatformPackageName();
+  if (platformPkg) {
+    try {
+      const pkgJsonPath = require.resolve(`${platformPkg}/package.json`);
+      const pkgBinPath = join(dirname(pkgJsonPath), 'bin', binName);
+      if (existsSync(pkgBinPath)) {
+        return pkgBinPath;
+      }
+    } catch {
+      // Fall through to local / PATH lookup when optionalDependency is not installed.
+    }
+  }
+
+  const localBin = resolve(process.cwd(), 'bin', binName);
   if (existsSync(localBin)) {
     return localBin;
   }
-  return process.platform === 'win32' ? 'pwcov.exe' : 'pwcov';
+  return binName;
 }
 
 export interface FinalizeArgsInput {

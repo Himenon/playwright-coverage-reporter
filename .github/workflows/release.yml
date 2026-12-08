@@ -1,0 +1,132 @@
+name: Release npm & Go Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semver version to publish (e.g. 0.1.0, without leading v)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Run npm publish --dry-run instead of publishing'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    name: Build & Publish @himenon/browser-e2e-coverage-reporter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Determine release version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Go core engine
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Cross-compile Go binaries & generate platform npm packages
+        run: |
+          chmod +x scripts/build-npm-packages.sh
+          ./scripts/build-npm-packages.sh "${{ steps.meta.outputs.version }}" dist/npm
+
+      - name: Sync version into packages/playwright/package.json
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "packages/playwright/package.json";
+            const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+            const ver = process.env.RELEASE_VERSION;
+            pkg.version = ver;
+            for (const dep of Object.keys(pkg.optionalDependencies || {})) {
+              pkg.optionalDependencies[dep] = ver;
+            }
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
+          '
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+
+      - name: Build & test main npm package
+        working-directory: packages/playwright
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Smoke test CLI wrapper with built linux-x64 Go binary
+        run: |
+          chmod +x packages/playwright/bin/pwcov.mjs
+          PWCOV_BIN="$PWD/dist/npm/linux-x64/bin/pwcov" node packages/playwright/bin/pwcov.mjs version
+
+      - name: Publish platform Go binary packages to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          else
+            DRY_FLAG="--provenance"
+          fi
+          for dir in dist/npm/*/; do
+            echo "Publishing ${dir}..."
+            npm publish "$dir" --access public $DRY_FLAG
+          done
+
+      - name: Publish @himenon/browser-e2e-coverage-reporter to npm
+        working-directory: packages/playwright
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            npm publish --access public --dry-run
+          else
+            npm publish --access public --provenance
+          fi
+
+      - name: Prepare GitHub Release assets
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p dist/release
+          cp dist/npm/darwin-arm64/bin/pwcov     dist/release/pwcov-darwin-arm64
+          cp dist/npm/darwin-x64/bin/pwcov       dist/release/pwcov-darwin-x64
+          cp dist/npm/linux-arm64/bin/pwcov      dist/release/pwcov-linux-arm64
+          cp dist/npm/linux-x64/bin/pwcov        dist/release/pwcov-linux-x64
+          cp dist/npm/win32-arm64/bin/pwcov.exe  dist/release/pwcov-win32-arm64.exe
+          cp dist/npm/win32-x64/bin/pwcov.exe    dist/release/pwcov-win32-x64.exe
+          (cd dist/release && sha256sum pwcov-* > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/release/*

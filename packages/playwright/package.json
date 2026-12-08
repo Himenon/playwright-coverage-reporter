@@ -1,10 +1,39 @@
 {
-  "name": "@pwcov/playwright",
+  "name": "@himenon/browser-e2e-coverage-reporter",
   "version": "0.1.0",
-  "description": "Thin Playwright Fixture and Reporter adapter for the pwcov Go E2E coverage engine",
+  "description": "High-speed Playwright E2E coverage reporter (CDP CSR + Next.js SSR/ISR + Sharding) powered by a native Go core engine",
+  "license": "MIT",
+  "author": "Himenon",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Himenon/browser-e2e-coverage-reporter.git",
+    "directory": "packages/playwright"
+  },
+  "homepage": "https://github.com/Himenon/browser-e2e-coverage-reporter#readme",
+  "bugs": {
+    "url": "https://github.com/Himenon/browser-e2e-coverage-reporter/issues"
+  },
+  "keywords": [
+    "playwright",
+    "coverage",
+    "e2e",
+    "cdp",
+    "v8-coverage",
+    "nextjs",
+    "ssr",
+    "sharding",
+    "monorepo",
+    "go"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "pwcov": "./bin/pwcov.mjs"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -15,10 +44,27 @@
       "import": "./dist/test.js"
     }
   },
+  "files": [
+    "dist",
+    "bin",
+    "README.md"
+  ],
+  "optionalDependencies": {
+    "@himenon/browser-e2e-coverage-reporter-darwin-arm64": "0.1.0",
+    "@himenon/browser-e2e-coverage-reporter-darwin-x64": "0.1.0",
+    "@himenon/browser-e2e-coverage-reporter-linux-arm64": "0.1.0",
+    "@himenon/browser-e2e-coverage-reporter-linux-x64": "0.1.0",
+    "@himenon/browser-e2e-coverage-reporter-win32-arm64": "0.1.0",
+    "@himenon/browser-e2e-coverage-reporter-win32-x64": "0.1.0"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "release:npm:registry": "npm publish --access public"
+  },
+  "engines": {
+    "node": ">=18.0.0"
   },
   "peerDependencies": {
     "@playwright/test": ">=1.40.0"

@@ -32,6 +32,12 @@ jobs:
       - name: Verify pwcov CLI
         run: ./bin/pwcov version
 
+      - name: Verify 6-platform Go npm binary cross-compilation
+        run: |
+          chmod +x scripts/build-npm-packages.sh
+          ./scripts/build-npm-packages.sh 0.0.0-ci dist/npm
+          ls -la dist/npm/*/bin/
+
       - name: Upload pwcov binary for cross-job verification
         uses: actions/upload-artifact@v4
         with:
