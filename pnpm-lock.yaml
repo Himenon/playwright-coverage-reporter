@@ -186,28 +186,28 @@ importers:
   .:
     devDependencies:
       lefthook:
-        specifier: ^2.3.1
+        specifier: 2.3.1
         version: 2.3.1
       oxfmt:
-        specifier: ^0.81.0
+        specifier: 0.81.0
         version: 0.81.0
       oxlint:
-        specifier: ^1.96.0
+        specifier: 1.96.0
         version: 1.96.0
       tsrs:
-        specifier: ^7.1.0-beta.tsrs9
+        specifier: 7.1.0-beta.tsrs9
         version: 7.1.0-beta.tsrs9
 
   packages/playwright:
     devDependencies:
       '@playwright/test':
-        specifier: ^1.65.2
+        specifier: 1.65.2
         version: 1.65.2
       '@types/node':
-        specifier: ^26.6.11
+        specifier: 26.6.11
         version: 26.6.11
       typescript:
-        specifier: ^7.0.2
+        specifier: 7.0.2
         version: 7.0.2
 
 packages:
