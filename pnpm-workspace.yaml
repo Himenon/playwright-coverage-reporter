@@ -3,3 +3,6 @@ packages:
 
 # 3 days cooldown (3 * 24 * 60 = 4320 minutes) for supply-chain protection
 minimumReleaseAge: 4320
+
+allowBuilds:
+  lefthook: true

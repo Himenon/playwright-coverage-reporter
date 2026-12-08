@@ -56,12 +56,12 @@
     "release:npm:registry": "pnpm publish --access public --no-git-checks"
   },
   "devDependencies": {
-    "@playwright/test": "^1.50.0",
-    "@types/node": "^22.0.0",
-    "typescript": "^5.7.0"
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   },
   "peerDependencies": {
-    "@playwright/test": ">=1.40.0"
+    "@playwright/test": ">=1.50.0"
   },
   "optionalDependencies": {
     "@himenon/browser-e2e-coverage-reporter-darwin-arm64": "0.1.0",
@@ -72,6 +72,6 @@
     "@himenon/browser-e2e-coverage-reporter-win32-x64": "0.1.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.0.0"
   }
 }

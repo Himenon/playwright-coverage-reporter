@@ -14,9 +14,9 @@ jobs:
     name: Go Core Engine (mise, vet, test -race, 6-platform build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@v5
 
       - name: Run go vet
         run: go vet ./...
@@ -37,7 +37,7 @@ jobs:
           ls -la dist/npm/*/bin/
 
       - name: Upload pwcov binary for cross-job verification
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pwcov-linux-amd64
           path: bin/pwcov
@@ -46,9 +46,9 @@ jobs:
     name: TypeScript Adapter (pnpm, oxlint, oxfmt, tsrs, test)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@v5
 
       - name: Install dependencies via pnpm
         run: pnpm install --ignore-scripts
@@ -73,10 +73,10 @@ jobs:
     needs: [go-test]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download pwcov binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: pwcov-linux-amd64
           path: bin
