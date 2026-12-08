@@ -322,10 +322,14 @@ func isImportOrDirectiveOnly(trimmed string) bool {
 	if strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "export {") || strings.HasPrefix(trimmed, "export *") {
 		return true
 	}
-	if trimmed == `"use client";` || trimmed == `'use client';` || trimmed == `"use client"` || trimmed == `'use client'` ||
-		trimmed == `"use server";` || trimmed == `'use server';` || trimmed == `"use server"` || trimmed == `'use server'` ||
-		trimmed == `"use strict";` || trimmed == `'use strict';` {
-		return true
+	unquoted := strings.TrimSuffix(trimmed, ";")
+	unquoted = strings.TrimSpace(unquoted)
+	if len(unquoted) >= 2 && ((unquoted[0] == '"' && unquoted[len(unquoted)-1] == '"') || (unquoted[0] == '\'' && unquoted[len(unquoted)-1] == '\'')) {
+		directive := unquoted[1 : len(unquoted)-1]
+		switch directive {
+		case "use client", "use server", "use strict", "use cache", "use cache: private", "use cache: remote", "use no memo":
+			return true
+		}
 	}
 	return false
 }

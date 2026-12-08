@@ -1,0 +1,28 @@
+{
+  "name": "@himenon/nextjs-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test:e2e": "playwright test",
+    "test:e2e:shard1": "playwright test --shard=1/2",
+    "test:e2e:shard2": "playwright test --shard=2/2",
+    "coverage:merge": "pwcov merge --inputs '.pwcov/shards/*.cov.gz' --root '../..' --include 'examples/nextjs-app/src/**/*.{ts,tsx}' --output-dir './coverage-merged' --reports 'html,markdown,json,lcov,cobertura'"
+  },
+  "dependencies": {
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@himenon/browser-e2e-coverage-reporter": "workspace:*",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.0.2"
+  }
+}

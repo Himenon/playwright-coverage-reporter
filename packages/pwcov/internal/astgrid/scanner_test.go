@@ -93,3 +93,21 @@ func TestScanWorkspaceFindsUntouchedFilesAcrossMonorepo(t *testing.T) {
 		t.Fatalf("unexpected workspace project for Unused.tsx: %+v", files["packages/ui/src/Unused.tsx"])
 	}
 }
+
+func TestScanSourceSkipsNext16UseCacheAndServerDirectives(t *testing.T) {
+	src := `'use cache';
+export async function getCachedValue() {
+  'use cache: remote';
+  return 42;
+}
+`
+	fc := ScanSource("examples/nextjs-app/src/lib/cached.ts", "@himenon/nextjs-app", []byte(src))
+	for _, directiveLine := range []int{1, 3} {
+		if _, exists := fc.Lines[directiveLine]; exists {
+			t.Fatalf("directive line %d should not be counted as executable", directiveLine)
+		}
+	}
+	if _, exists := fc.Lines[4]; !exists {
+		t.Fatalf("return line 4 should be counted as executable")
+	}
+}

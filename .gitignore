@@ -16,6 +16,8 @@ examples/*/coverage-merged/
 examples/*/.pwcov/
 examples/*/test-results/
 examples/*/playwright-report/
+examples/*/.next/
+examples/*/next-env.d.ts
 
 # Node / JS
 node_modules/

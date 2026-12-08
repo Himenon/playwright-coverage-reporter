@@ -145,3 +145,39 @@ func TestParseVLQAndProjectChunks(t *testing.T) {
 		t.Fatalf("unexpected projected counts on line 2: %+v", fc.Lines[2])
 	}
 }
+
+func TestParseIndexedSourceMapSectionsTurbopack(t *testing.T) {
+	// Next.js 16 Turbopack emits Indexed Source Maps (Source Map v3 §4.1.2) on minified single-line chunks.
+	indexed := `{
+		"version": 3,
+		"sections": [
+			{
+				"offset": { "line": 0, "column": 10 },
+				"map": {
+					"version": 3,
+					"sources": ["turbopack:///[project]/examples/nextjs-app/src/components/CounterAndAction.tsx"],
+					"mappings": "AAAA,KACA"
+				}
+			}
+		]
+	}`
+	sm, err := Parse([]byte(indexed))
+	if err != nil {
+		t.Fatalf("Parse indexed sourcemap failed: %v", err)
+	}
+	src1, l1, _, ok1 := sm.OriginalPositionFor(1, 10)
+	if !ok1 || src1 != "turbopack:///[project]/examples/nextjs-app/src/components/CounterAndAction.tsx" || l1 != 1 {
+		t.Fatalf("section offset col 10 mismatch: (%q, %d, %v)", src1, l1, ok1)
+	}
+	src2, l2, _, ok2 := sm.OriginalPositionFor(1, 15)
+	if !ok2 || src2 != "turbopack:///[project]/examples/nextjs-app/src/components/CounterAndAction.tsx" || l2 != 2 {
+		t.Fatalf("section offset col 15 mismatch: (%q, %d, %v)", src2, l2, ok2)
+	}
+
+	if _, ok := NormalizeSourcePath("http://127.0.0.1:43211/", "/repo", "examples/nextjs-app"); ok {
+		t.Fatal("expected http:// URL to be excluded")
+	}
+	if _, ok := NormalizeSourcePath("turbopack:///[project]/examples/nextjs-app/src/app/data:ed221e <text/javascript>", "/repo", "examples/nextjs-app"); ok {
+		t.Fatal("expected Turbopack virtual data URI to be excluded")
+	}
+}

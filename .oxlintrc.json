@@ -4,5 +4,12 @@
     "correctness": "error",
     "suspicious": "warn"
   },
-  "ignorePatterns": ["**/dist/**", "**/node_modules/**", "coverage/**", ".pwcov/**"]
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "**/.next/**",
+    "**/next-env.d.ts",
+    "coverage/**",
+    ".pwcov/**"
+  ]
 }

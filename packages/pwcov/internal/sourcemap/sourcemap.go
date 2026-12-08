@@ -18,15 +18,26 @@ import (
 	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/workspace"
 )
 
-// RawSourceMap represents standard Source Map Revision 3 JSON.
+// RawSourceMapSection represents a section in an Indexed Source Map (Source Map v3 §4.1.2),
+// used extensively by Next.js 16 Turbopack.
+type RawSourceMapSection struct {
+	Offset struct {
+		Line   int `json:"line"`
+		Column int `json:"column"`
+	} `json:"offset"`
+	Map RawSourceMap `json:"map"`
+}
+
+// RawSourceMap represents standard Source Map Revision 3 JSON (both regular and indexed).
 type RawSourceMap struct {
-	Version        int      `json:"version"`
-	File           string   `json:"file,omitempty"`
-	SourceRoot     string   `json:"sourceRoot,omitempty"`
-	Sources        []string `json:"sources"`
-	SourcesContent []string `json:"sourcesContent,omitempty"`
-	Names          []string `json:"names,omitempty"`
-	Mappings       string   `json:"mappings"`
+	Version        int                   `json:"version"`
+	File           string                `json:"file,omitempty"`
+	SourceRoot     string                `json:"sourceRoot,omitempty"`
+	Sources        []string              `json:"sources"`
+	SourcesContent []string              `json:"sourcesContent,omitempty"`
+	Names          []string              `json:"names,omitempty"`
+	Mappings       string                `json:"mappings"`
+	Sections       []RawSourceMapSection `json:"sections,omitempty"`
 }
 
 // Mapping is a decoded SourceMap v3 mapping segment (0-based columns, 1-based lines).
@@ -56,15 +67,68 @@ func init() {
 	}
 }
 
-// Parse decodes a SourceMap v3 JSON payload including its VLQ mappings string.
+// Parse decodes a SourceMap v3 JSON payload (both regular and Indexed Source Map sections).
 func Parse(data []byte) (*SourceMap, error) {
 	var raw RawSourceMap
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
+	return parseRaw(&raw)
+}
+
+func parseRaw(raw *RawSourceMap) (*SourceMap, error) {
 	if raw.Version != 3 {
 		return nil, errors.New("unsupported sourcemap version (expected 3)")
 	}
+	if len(raw.Sections) > 0 {
+		sm := &SourceMap{}
+		for i := range raw.Sections {
+			sec := &raw.Sections[i]
+			sub, err := parseRaw(&sec.Map)
+			if err != nil {
+				continue
+			}
+			srcOffset := len(sm.Sources)
+			for _, s := range sub.Sources {
+				if sub.SourceRoot != "" && !strings.HasPrefix(s, "webpack://") && !strings.HasPrefix(s, "turbopack://") && !strings.HasPrefix(s, "file://") {
+					s = strings.TrimSuffix(sub.SourceRoot, "/") + "/" + strings.TrimPrefix(s, "/")
+				}
+				sm.Sources = append(sm.Sources, s)
+			}
+			for relLine, segs := range sub.Lines {
+				if len(segs) == 0 {
+					continue
+				}
+				absLine := sec.Offset.Line + relLine
+				if absLine >= len(sm.Lines) {
+					grown := make([][]Mapping, absLine+1)
+					copy(grown, sm.Lines)
+					sm.Lines = grown
+				}
+				for _, m := range segs {
+					genCol := m.GenCol
+					if relLine == 0 {
+						genCol += sec.Offset.Column
+					}
+					sm.Lines[absLine] = append(sm.Lines[absLine], Mapping{
+						GenCol:   genCol,
+						SrcIdx:   m.SrcIdx + srcOffset,
+						OrigLine: m.OrigLine,
+						OrigCol:  m.OrigCol,
+					})
+				}
+			}
+		}
+		for l := range sm.Lines {
+			if len(sm.Lines[l]) > 1 {
+				sort.SliceStable(sm.Lines[l], func(a, b int) bool {
+					return sm.Lines[l][a].GenCol < sm.Lines[l][b].GenCol
+				})
+			}
+		}
+		return sm, nil
+	}
+
 	sm := &SourceMap{
 		Sources:    raw.Sources,
 		SourceRoot: raw.SourceRoot,
@@ -196,11 +260,15 @@ func (sm *SourceMap) OriginalPositionFor(genLine1Based, genCol0Based int) (strin
 	if m.SrcIdx < 0 || m.SrcIdx >= len(sm.Sources) {
 		return "", 0, 0, false
 	}
-	src := sm.Sources[m.SrcIdx]
+	return sm.sourceAt(m.SrcIdx), m.OrigLine, m.OrigCol, true
+}
+
+func (sm *SourceMap) sourceAt(idx int) string {
+	src := sm.Sources[idx]
 	if sm.SourceRoot != "" && !strings.HasPrefix(src, "webpack://") && !strings.HasPrefix(src, "turbopack://") && !strings.HasPrefix(src, "file://") {
 		src = strings.TrimSuffix(sm.SourceRoot, "/") + "/" + strings.TrimPrefix(src, "/")
 	}
-	return src, m.OrigLine, m.OrigCol, true
+	return src
 }
 
 // OffsetIndex maps UTF-8 byte offsets in a generated script to 1-based line and 0-based column.
@@ -246,15 +314,19 @@ func NormalizeSourcePath(rawSource, monorepoRoot, appRoot string) (string, bool)
 		s = s[:qIdx]
 	}
 
-	// Ignore internal virtual modules immediately.
+	// Ignore internal virtual modules and raw HTTP/HTTPS page URLs immediately.
 	lower := strings.ToLower(s)
-	if strings.Contains(lower, "webpack/runtime/") ||
+	if strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://") ||
+		strings.Contains(lower, "webpack/runtime/") ||
 		strings.Contains(lower, "turbopack:///[turbopack]") ||
 		strings.Contains(lower, "__nextjs_") ||
 		strings.Contains(lower, "/node_modules/") ||
 		strings.HasPrefix(lower, "node_modules/") ||
 		strings.HasPrefix(lower, "node:") ||
-		strings.HasPrefix(lower, "internal/") {
+		strings.HasPrefix(lower, "internal/") ||
+		strings.Contains(lower, "/data:") ||
+		strings.Contains(lower, "<text/") {
 		return "", false
 	}
 
@@ -387,46 +459,58 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 					startLine, startCol := oi.PositionFor(seg.StartOffset)
 					endLine, endCol := oi.PositionFor(max(seg.StartOffset, seg.EndOffset-1))
 
-					// Sample every generated line covered by this atomic segment.
+					// Emit hits for every decoded mapping within [startLine:startCol, endLine:endCol].
+					// This accurately handles both multi-line and single-line minified bundles (Turbopack / Webpack).
 					seenOrig := make(map[string]map[int]bool)
-					for genLine := startLine; genLine <= endLine; genLine++ {
-						col := 0
-						if genLine == startLine {
-							col = startCol
-						}
-						if origSrc, origLine, origCol, ok := sm.OriginalPositionFor(genLine, col); ok {
-							if normPath, valid := NormalizeSourcePath(origSrc, opts.MonorepoRoot, opts.AppRoot); valid {
-								if seenOrig[normPath] == nil {
-									seenOrig[normPath] = make(map[int]bool)
-								}
-								if !seenOrig[normPath][origLine] {
-									seenOrig[normPath][origLine] = true
-									localHits = append(localHits, fileHit{
-										path:   normPath,
-										line:   origLine,
-										col:    origCol,
-										counts: seg.Counts,
-									})
-								}
+					recordOrig := func(origSrc string, origLine, origCol int) {
+						if normPath, valid := NormalizeSourcePath(origSrc, opts.MonorepoRoot, opts.AppRoot); valid {
+							if seenOrig[normPath] == nil {
+								seenOrig[normPath] = make(map[int]bool)
+							}
+							if !seenOrig[normPath][origLine] {
+								seenOrig[normPath][origLine] = true
+								localHits = append(localHits, fileHit{
+									path:   normPath,
+									line:   origLine,
+									col:    origCol,
+									counts: seg.Counts,
+								})
 							}
 						}
-						// Also check endCol on single-line segments for inline branches.
-						if genLine == endLine && endCol > col {
-							if origSrc, origLine, origCol, ok := sm.OriginalPositionFor(genLine, endCol); ok {
-								if normPath, valid := NormalizeSourcePath(origSrc, opts.MonorepoRoot, opts.AppRoot); valid {
-									if seenOrig[normPath] == nil {
-										seenOrig[normPath] = make(map[int]bool)
-									}
-									if !seenOrig[normPath][origLine] {
-										seenOrig[normPath][origLine] = true
-										localHits = append(localHits, fileHit{
-											path:   normPath,
-											line:   origLine,
-											col:    origCol,
-											counts: seg.Counts,
-										})
-									}
-								}
+					}
+
+					for genLine := startLine; genLine <= endLine; genLine++ {
+						lineIdx := genLine - 1
+						if lineIdx < 0 || lineIdx >= len(sm.Lines) {
+							continue
+						}
+						segs := sm.Lines[lineIdx]
+						if len(segs) == 0 {
+							continue
+						}
+						minCol := 0
+						if genLine == startLine {
+							minCol = startCol
+						}
+						maxCol := 1 << 30
+						if genLine == endLine {
+							maxCol = endCol
+						}
+
+						// Find first mapping with GenCol >= minCol (or the enclosing mapping just before minCol).
+						pos := sort.Search(len(segs), func(i int) bool {
+							return segs[i].GenCol >= minCol
+						})
+						if pos > 0 && (pos >= len(segs) || segs[pos].GenCol > minCol) {
+							prev := segs[pos-1]
+							if prev.SrcIdx >= 0 && prev.SrcIdx < len(sm.Sources) {
+								recordOrig(sm.sourceAt(prev.SrcIdx), prev.OrigLine, prev.OrigCol)
+							}
+						}
+						for k := pos; k < len(segs) && segs[k].GenCol <= maxCol; k++ {
+							m := segs[k]
+							if m.SrcIdx >= 0 && m.SrcIdx < len(sm.Sources) {
+								recordOrig(sm.sourceAt(m.SrcIdx), m.OrigLine, m.OrigCol)
 							}
 						}
 					}
