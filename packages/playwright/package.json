@@ -39,11 +39,13 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./test": {
       "types": "./dist/test.d.ts",
-      "import": "./dist/test.js"
+      "import": "./dist/test.js",
+      "default": "./dist/test.js"
     }
   },
   "publishConfig": {

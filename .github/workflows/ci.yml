@@ -116,3 +116,37 @@ jobs:
             --github-summary
 
           ls -la /tmp/pwcov-demo/report
+
+  sample-app-e2e:
+    name: Sample App E2E (pnpm workspace alias + Playwright Sharding)
+    needs: [go-test, ts-adapter-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jdx/mise-action@v5
+
+      - name: Download pwcov binary
+        uses: actions/download-artifact@v8
+        with:
+          name: pwcov-linux-amd64
+          path: bin
+
+      - name: Install dependencies & build adapter
+        run: |
+          chmod +x bin/pwcov
+          pnpm install --ignore-scripts
+          pnpm run build
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter @himenon/sample-app exec playwright install --with-deps chromium
+
+      - name: Run single-run and 2-shard Playwright E2E with @himenon/browser-e2e-coverage-reporter
+        env:
+          PWCOV_BIN: ${{ github.workspace }}/bin/pwcov
+        run: |
+          pnpm --filter @himenon/sample-app run test:e2e
+          pnpm --filter @himenon/sample-app run test:e2e:shard1
+          pnpm --filter @himenon/sample-app run test:e2e:shard2
+          pnpm --filter @himenon/sample-app run coverage:merge
+          cat examples/sample-app/coverage-merged/coverage-summary.md

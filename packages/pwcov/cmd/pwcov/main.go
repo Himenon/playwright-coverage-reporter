@@ -100,8 +100,8 @@ func runFinalize(args []string) error {
 
 	// Build Canonical Source Grid including all untouched 0% files.
 	scanned, err := astgrid.ScanWorkspace(absRoot, res, astgrid.ScanOptions{
-		Include: splitCSV(*include),
-		Exclude: splitCSV(*exclude),
+		Include: splitGlobList(*include),
+		Exclude: splitGlobList(*exclude),
 	})
 	if err != nil {
 		return err
@@ -214,8 +214,8 @@ func runMerge(args []string) error {
 				merged.WorkspaceProjects = res.Projects
 			}
 			scanned, scanErr := astgrid.ScanWorkspace(absRoot, res, astgrid.ScanOptions{
-				Include: splitCSV(*include),
-				Exclude: splitCSV(*exclude),
+				Include: splitGlobList(*include),
+				Exclude: splitGlobList(*exclude),
 			})
 			if scanErr == nil {
 				for p, fc := range scanned {
@@ -258,6 +258,37 @@ func checkThresholds(ir *model.CoverageIR, minLines, minFuncs, minBranches float
 		return fmt.Errorf("branch coverage %.2f%% is below threshold %.2f%%", sum.Branches.Pct, minBranches)
 	}
 	return nil
+}
+
+// splitGlobList splits a comma-separated list of globs while ignoring commas inside {...} brace groups.
+func splitGlobList(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var out []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				if part := strings.TrimSpace(s[start:i]); part != "" {
+					out = append(out, part)
+				}
+				start = i + 1
+			}
+		}
+	}
+	if part := strings.TrimSpace(s[start:]); part != "" {
+		out = append(out, part)
+	}
+	return out
 }
 
 func splitCSV(s string) []string {

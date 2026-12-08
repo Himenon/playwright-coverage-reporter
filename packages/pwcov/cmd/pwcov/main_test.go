@@ -137,3 +137,10 @@ func TestCLIFinalizeAndMergeEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected Playwright project metrics: %+v", sum.ByPlaywrightProject)
 	}
 }
+
+func TestSplitGlobListPreservesBraces(t *testing.T) {
+	got := splitGlobList("apps/**/src/**/*.{ts,tsx}, packages/**/src/**/*.{js,jsx}")
+	if len(got) != 2 || got[0] != "apps/**/src/**/*.{ts,tsx}" || got[1] != "packages/**/src/**/*.{js,jsx}" {
+		t.Fatalf("unexpected splitGlobList result: %#v", got)
+	}
+}

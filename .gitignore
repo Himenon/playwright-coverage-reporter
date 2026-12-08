@@ -11,6 +11,11 @@
 /.pwcov/
 /test-results/
 /playwright-report/
+examples/*/coverage/
+examples/*/coverage-merged/
+examples/*/.pwcov/
+examples/*/test-results/
+examples/*/playwright-report/
 
 # Node / JS
 node_modules/

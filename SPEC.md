@@ -454,6 +454,8 @@ browser-e2e-coverage-reporter/
     │       ├── shard/         # Gzip 圧縮 IR (.cov.gz) 読み書き & 可換・結合的 Shard マージ
     │       └── report/        # 静的インタラクティブ HTML / Markdown / JSON / LCOV / Cobertura 生成
     └── playwright/            # @himenon/browser-e2e-coverage-reporter (薄い TS Fixture, Reporter, bin/pwcov.mjs)
+└── examples/
+    └── sample-app/            # pnpm workspace:* エイリアス経由の Playwright + Sharding 動作確認用サンプル
 ```
 
 ### 10.2 実装ロードマップ
