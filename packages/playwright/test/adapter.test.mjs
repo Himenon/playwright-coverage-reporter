@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  buildFinalizeArgs,
-  getPlatformPackageName,
-  withCoverageReporter,
-} from '../dist/index.js';
+import { buildFinalizeArgs, getPlatformPackageName, withCoverageReporter } from '../dist/index.js';
 
 test('withCoverageReporter returns @himenon Playwright reporter tuple', () => {
   const opts = {

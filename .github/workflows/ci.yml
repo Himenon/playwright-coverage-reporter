@@ -11,14 +11,12 @@ permissions:
 
 jobs:
   go-test:
-    name: Go Core Engine (vet, test -race, build)
+    name: Go Core Engine (mise, vet, test -race, 6-platform build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
+      - uses: jdx/mise-action@v2
 
       - name: Run go vet
         run: go vet ./...
@@ -45,29 +43,30 @@ jobs:
           path: bin/pwcov
 
   ts-adapter-test:
-    name: TypeScript Adapter (@pwcov/playwright)
+    name: TypeScript Adapter (pnpm, oxlint, oxfmt, tsrs, test)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/playwright
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+      - uses: jdx/mise-action@v2
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies via pnpm
+        run: pnpm install --ignore-scripts
 
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Lint (oxlint)
+        run: pnpm run lint
+
+      - name: Format check (oxfmt)
+        run: pnpm run fmt:check
+
+      - name: Typecheck (tsrs)
+        run: pnpm run typecheck
 
       - name: Build
-        run: npm run build
+        run: pnpm run build
 
       - name: Run adapter tests
-        run: npm test
+        run: pnpm run test:ts
 
   shard-merge-smoke:
     name: Sharding Merge & GitHub Summary Smoke Test

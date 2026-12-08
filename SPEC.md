@@ -96,11 +96,11 @@ flowchart TB
 
 ### 3.2 コンポーネント役割分担
 
-| コンポーネント | 実装言語 | 役割 |
-| :--- | :--- | :--- |
-| **`@himenon/browser-e2e-coverage-reporter`** | TypeScript | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go バイナリ実行）<br/>③ `optionalDependencies`（`@himenon/browser-e2e-coverage-reporter-<os>-<arch>` 6 プラットフォーム）経由で Go バイナリを透過解決する `pwcov` CLI ラッパー |
-| **`pwcov` (Core Engine)** | Go（標準ライブラリのみ・ゼロ外部依存） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成 |
-| **Report Viewer UI** | TypeScript (軽量 SPA / Go `embed`) | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト） |
+| コンポーネント                               | 実装言語                               | 役割                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| :------------------------------------------- | :------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@himenon/browser-e2e-coverage-reporter`** | TypeScript                             | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go バイナリ実行）<br/>③ `optionalDependencies`（`@himenon/browser-e2e-coverage-reporter-<os>-<arch>` 6 プラットフォーム）経由で Go バイナリを透過解決する `pwcov` CLI ラッパー                                                                                                            |
+| **`pwcov` (Core Engine)**                    | Go（標準ライブラリのみ・ゼロ外部依存） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成 |
+| **Report Viewer UI**                         | TypeScript (軽量 SPA / Go `embed`)     | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト）                                                                                                                                                                                                                                                                                                                                                 |
 
 ---
 
@@ -127,13 +127,16 @@ Chromium 系ブラウザに対しては Playwright の `BrowserContext.newCDPSes
 サーバーサイド Node.js プロセスに対しては、**CDP (`--inspect`) を主軸**とし、**`NODE_V8_COVERAGE` を補完として併用**できるハイブリッド方式を採用する。
 
 #### 1. 主軸: Go CDP Client による `--inspect` リアルタイム収集
+
 - Next.js サーバーを `NODE_OPTIONS="--inspect=127.0.0.1:9230"` 等で起動する（複数ポート指定にも対応）。
 - Go Engine 内蔵の **CDP Client** が `http://127.0.0.1:9230/json` からターゲットの `webSocketDebuggerUrl` とプロセス情報を取得し、WebSocket 常駐接続を確立する。
 - 接続時に `Debugger.enable`, `Profiler.enable`, `Profiler.startPreciseCoverage({ callCount: true, detailed: true })` を開始する。
 - V8 の `Profiler.takePreciseCoverage` は **前回呼び出し時からの差分（デルタ実行回数）** を返す仕様であるため、サーバーを再起動することなくテスト実行中および Teardown 時にリアルタイムで SSR / ISR カバレッジを回収できる。
 
 #### 2. 補完: `NODE_V8_COVERAGE` ディレクトリ取り込み（マルチプロセス・ワーカー対策）
+
 Next.js（`next start` / `next dev`）は内部で親 CLI プロセスから Render Worker 等の子プロセスを fork する構成をとることがあり、単一の `--inspect` ポートだけでは別プロセスで処理された SSR / ISR や短命ワーカーのカバレッジを取りこぼすケースがある。
+
 - `NODE_V8_COVERAGE=.pwcov/v8-server` を併用設定可能にする。
 - Shard 終了時（サーバー停止または `v8.takeCoverage()` フラッシュ後）に、Go Engine が当該ディレクトリ内の `coverage-<pid>-<timestamp>-<seq>.json` を並列パースして取り込む。
 - **重複加算防止（PID Deduplication）**: CDP `--inspect` で既に直接デルタ回収している対象プロセスの PID（`Runtime.evaluate("process.pid")` で事前取得）と一致する `NODE_V8_COVERAGE` ファイルは自動除外（または未回収末尾差分のみ補完）し、子ワーカープロセス分のカバレッジのみをクリーンに統合する。
@@ -141,11 +144,14 @@ Next.js（`next start` / `next dev`）は内部で親 CLI プロセスから Ren
 ### 4.3 2 軸の「プロジェクト」帰属ルール
 
 #### (A) Workspace Project（Monorepo パッケージ単位）への帰属
+
 ソースファイルの正規化パス（Monorepo ルート相対パス）から一意・決定論的に帰属させる。
+
 - **自動検出**: `pnpm-workspace.yaml`、ルート `package.json` の `workspaces`、またはサブディレクトリ内の `package.json` を走査し、`{ id: "@acme/web", pathPrefix: "apps/web/" }` のような最長一致プレフィックスマップを構築する（設定ファイルでの手動定義・上書きも可）。
 - CSR / SSR のどちらで実行されたコードであっても、SourceMap 逆引き後の元ファイルが `packages/ui/src/Button.tsx` であれば自動的に `@acme/ui` パッケージのスコアに計上される。
 
 #### (B) Playwright Project（`Desktop Chrome`, `Mobile Chrome` 等）への帰属
+
 - **CSR カバレッジ**: 各テストが固有の `testInfo.project.name` を持つため 100% 厳密に該当 Playwright Project に帰属する。
 - **SSR / ISR カバレッジ**: サーバープロセス共有形態に応じて以下の帰属モードを選択可能にする。
   1. **`active-window`（デフォルト）**: Go Daemon が実行中テストの `playwrightProject` を追跡。単一 Project 実行区間の CDP デルタはその Project に帰属し、複数 Project が同時並行で同一サーバーを叩いた区間および `NODE_V8_COVERAGE` ワーカー出力はアクティブ Project（または共有サーバーバケット）へ帰属させ、`All Playwright Projects` 統合ビューで完全合算する。
@@ -240,7 +246,7 @@ Shard 間マージおよびレポート生成の共通基盤となる中間デ�
   "shard": { "index": 1, "total": 4 },
   "workspaceProjects": [
     { "id": "@acme/web", "name": "@acme/web", "root": "apps/web" },
-    { "id": "@acme/ui",  "name": "@acme/ui",  "root": "packages/ui" }
+    { "id": "@acme/ui", "name": "@acme/ui", "root": "packages/ui" }
   ],
   "playwrightProjects": ["Desktop Chrome", "Mobile Chrome"],
   "files": {
@@ -250,30 +256,37 @@ Shard 間マージおよびレポート生成の共通基盤となる中間デ�
       "lines": {
         "10": {
           "Desktop Chrome": { "csr": 12, "ssr": 4 },
-          "Mobile Chrome":  { "csr": 8,  "ssr": 4 }
+          "Mobile Chrome": { "csr": 8, "ssr": 4 }
         },
         "24": {
-          "Desktop Chrome": { "csr": 0,  "ssr": 0 },
-          "Mobile Chrome":  { "csr": 3,  "ssr": 0 }
+          "Desktop Chrome": { "csr": 0, "ssr": 0 },
+          "Mobile Chrome": { "csr": 3, "ssr": 0 }
         }
       },
       "functions": [
         {
           "name": "Button",
-          "startLine": 8, "startCol": 0, "endLine": 30, "endCol": 1,
+          "startLine": 8,
+          "startCol": 0,
+          "endLine": 30,
+          "endCol": 1,
           "counts": {
             "Desktop Chrome": { "csr": 12, "ssr": 4 },
-            "Mobile Chrome":  { "csr": 8,  "ssr": 4 }
+            "Mobile Chrome": { "csr": 8, "ssr": 4 }
           }
         }
       ],
       "branches": [
         {
-          "id": 0, "arm": 0,
-          "startLine": 23, "startCol": 6, "endLine": 25, "endCol": 7,
+          "id": 0,
+          "arm": 0,
+          "startLine": 23,
+          "startCol": 6,
+          "endLine": 25,
+          "endCol": 7,
           "counts": {
             "Desktop Chrome": { "csr": 0, "ssr": 0 },
-            "Mobile Chrome":  { "csr": 3, "ssr": 0 }
+            "Mobile Chrome": { "csr": 3, "ssr": 0 }
           }
         }
       ]
@@ -342,7 +355,7 @@ import { withCoverageReporter } from '@himenon/browser-e2e-coverage-reporter';
 export default defineConfig({
   projects: [
     { name: 'Desktop Chrome', use: { ...devices['Desktop Chrome'] } },
-    { name: 'Mobile Chrome',  use: { ...devices['Pixel 7'] } },
+    { name: 'Mobile Chrome', use: { ...devices['Pixel 7'] } },
   ],
   reporter: [
     ['list'],
@@ -351,7 +364,7 @@ export default defineConfig({
       rootDir: '../..',
       workspaceProjects: [
         { name: '@acme/web', root: 'apps/web', include: ['src/**/*.{ts,tsx}'] },
-        { name: '@acme/ui',  root: 'packages/ui', include: ['src/**/*.{ts,tsx}'] },
+        { name: '@acme/ui', root: 'packages/ui', include: ['src/**/*.{ts,tsx}'] },
       ],
       exclude: ['**/*.test.{ts,tsx}', '**/*.stories.tsx', '**/*.d.ts'],
 
@@ -367,7 +380,8 @@ export default defineConfig({
     }),
   ],
   webServer: {
-    command: 'NODE_V8_COVERAGE=.pwcov/v8-server NODE_OPTIONS="--inspect=127.0.0.1:9230" pnpm --filter @acme/web start',
+    command:
+      'NODE_V8_COVERAGE=.pwcov/v8-server NODE_OPTIONS="--inspect=127.0.0.1:9230" pnpm --filter @acme/web start',
     url: 'http://localhost:3000',
     reuseExistingServer: !process.env.CI,
   },
@@ -413,9 +427,15 @@ pwcov merge \
 browser-e2e-coverage-reporter/
 ├── SPEC.md
 ├── AGENTS.md
+├── mise.toml                  # Go / Node.js / pnpm バージョン管理
+├── package.json               # pnpm ワークスペースルート (oxlint / oxfmt / tsrs / lefthook)
+├── pnpm-workspace.yaml        # packages/* 管理 + 3 日間クールダウン (minimumReleaseAge: 4320)
+├── lefthook.yml               # pre-commit で oxlint --fix / oxfmt を並列適用
+├── .oxlintrc.json             # Oxlint 設定
+├── .oxfmtrc.json              # Oxfmt 設定
 ├── .github/workflows/
-│   ├── ci.yml                 # Go vet/test -race、6 プラットフォームビルド、TS adapter テスト、Shard マージ検証
-│   └── release.yml            # v* タグ / 手動実行で @himenon 7 パッケージを npm publish + GitHub Release 作成
+│   ├── ci.yml                 # mise + pnpm (oxlint / oxfmt / tsrs / test)、Go vet/test -race、6 プラットフォームビルド
+│   └── release.yml            # v* タグ / 手動実行で @himenon 7 パッケージを pnpm publish + GitHub Release 作成
 ├── scripts/
 │   └── build-npm-packages.sh  # 6 プラットフォーム (darwin/linux/win32 × arm64/x64) Go バイナリ npm パッケージ生成
 ├── go.mod                     # ゼロ外部依存（Go 標準ライブラリのみ）

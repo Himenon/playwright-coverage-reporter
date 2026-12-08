@@ -18,14 +18,17 @@ async function attachCoverageSession(page: Page): Promise<TrackedSession | null>
     const cdp = await page.context().newCDPSession(page);
     const scriptMeta = new Map<string, { url: string; sourceMapUrl?: string }>();
 
-    cdp.on('Debugger.scriptParsed', (event: { scriptId: string; url?: string; sourceMapURL?: string }) => {
-      if (event.url) {
-        scriptMeta.set(event.scriptId, {
-          url: event.url,
-          sourceMapUrl: event.sourceMapURL || undefined,
-        });
-      }
-    });
+    cdp.on(
+      'Debugger.scriptParsed',
+      (event: { scriptId: string; url?: string; sourceMapURL?: string }) => {
+        if (event.url) {
+          scriptMeta.set(event.scriptId, {
+            url: event.url,
+            sourceMapUrl: event.sourceMapURL || undefined,
+          });
+        }
+      },
+    );
 
     await cdp.send('Debugger.enable');
     await cdp.send('Profiler.enable');

@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: 'Run npm publish --dry-run instead of publishing'
+        description: 'Run pnpm publish --dry-run instead of publishing'
         required: false
         default: false
         type: boolean
@@ -27,14 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          registry-url: 'https://registry.npmjs.org'
+      - uses: jdx/mise-action@v2
 
       - name: Determine release version
         id: meta
@@ -73,32 +66,40 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
 
-      - name: Build & test main npm package
-        working-directory: packages/playwright
+      - name: Install, lint, typecheck (tsrs), build & test via pnpm
         run: |
-          npm install --no-audit --no-fund
-          npm run typecheck
-          npm run build
-          npm test
+          pnpm install --ignore-scripts
+          pnpm run lint
+          pnpm run typecheck
+          pnpm run build
+          pnpm run test:ts
 
       - name: Smoke test CLI wrapper with built linux-x64 Go binary
         run: |
           chmod +x packages/playwright/bin/pwcov.mjs
           PWCOV_BIN="$PWD/dist/npm/linux-x64/bin/pwcov" node packages/playwright/bin/pwcov.mjs version
 
+      - name: Configure npm auth token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > ~/.npmrc
+          fi
+
       - name: Publish platform Go binary packages to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          DRY_FLAG=""
+          PUBLISH_FLAGS="--access public --no-git-checks"
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            DRY_FLAG="--dry-run"
+            PUBLISH_FLAGS="${PUBLISH_FLAGS} --dry-run"
           else
-            DRY_FLAG="--provenance"
+            PUBLISH_FLAGS="${PUBLISH_FLAGS} --provenance"
           fi
           for dir in dist/npm/*/; do
             echo "Publishing ${dir}..."
-            npm publish "$dir" --access public $DRY_FLAG
+            pnpm publish "$dir" $PUBLISH_FLAGS
           done
 
       - name: Publish @himenon/browser-e2e-coverage-reporter to npm
@@ -107,9 +108,9 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            npm publish --access public --dry-run
+            pnpm publish --access public --no-git-checks --dry-run
           else
-            npm publish --access public --provenance
+            pnpm publish --access public --no-git-checks --provenance
           fi
 
       - name: Prepare GitHub Release assets
