@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  go-test:
+    name: Go Core Engine (vet, test -race, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go unit & integration tests with race detector
+        run: go test -race -v -coverprofile=coverage.out ./...
+
+      - name: Build pwcov binary
+        run: go build -o bin/pwcov ./cmd/pwcov
+
+      - name: Verify pwcov CLI
+        run: ./bin/pwcov version
+
+      - name: Upload pwcov binary for cross-job verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: pwcov-linux-amd64
+          path: bin/pwcov
+
+  ts-adapter-test:
+    name: TypeScript Adapter (@pwcov/playwright)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/playwright
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Run adapter tests
+        run: npm test
+
+  shard-merge-smoke:
+    name: Sharding Merge & GitHub Summary Smoke Test
+    needs: [go-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download pwcov binary
+        uses: actions/download-artifact@v4
+        with:
+          name: pwcov-linux-amd64
+          path: bin
+
+      - name: Run 2-shard finalize and merge pipeline
+        run: |
+          chmod +x bin/pwcov
+          mkdir -p /tmp/pwcov-demo/apps/web/src /tmp/pwcov-demo/packages/ui/src /tmp/pwcov-demo/shards
+          printf 'packages:\n  - apps/*\n  - packages/*\n' > /tmp/pwcov-demo/pnpm-workspace.yaml
+          printf '{"name":"@acme/web"}\n' > /tmp/pwcov-demo/apps/web/package.json
+          printf '{"name":"@acme/ui"}\n' > /tmp/pwcov-demo/packages/ui/package.json
+          printf 'export function Home() {\n  return "ok";\n}\n' > /tmp/pwcov-demo/apps/web/src/page.tsx
+          printf 'export function Unused() {\n  return 0;\n}\n' > /tmp/pwcov-demo/packages/ui/src/Unused.tsx
+
+          bin/pwcov finalize \
+            --root /tmp/pwcov-demo \
+            --app-root apps/web \
+            --include "apps/**/src/**/*.tsx,packages/**/src/**/*.tsx" \
+            --shard-index 1 --shard-total 2 \
+            --shard-out /tmp/pwcov-demo/shards/shard-1-of-2.cov.gz
+
+          bin/pwcov finalize \
+            --root /tmp/pwcov-demo \
+            --app-root apps/web \
+            --include "apps/**/src/**/*.tsx,packages/**/src/**/*.tsx" \
+            --shard-index 2 --shard-total 2 \
+            --shard-out /tmp/pwcov-demo/shards/shard-2-of-2.cov.gz
+
+          bin/pwcov merge \
+            --inputs "/tmp/pwcov-demo/shards/*.cov.gz" \
+            --root /tmp/pwcov-demo \
+            --output-dir /tmp/pwcov-demo/report \
+            --reports "html,markdown,json,lcov,cobertura" \
+            --github-summary
+
+          ls -la /tmp/pwcov-demo/report

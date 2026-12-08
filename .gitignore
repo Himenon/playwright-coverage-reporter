@@ -1,0 +1,24 @@
+# Binaries & build artifacts
+/bin/
+/dist/
+/pwcov
+*.exe
+*.cov.zst
+
+# Coverage & test outputs
+/coverage/
+/coverage-report/
+/.pwcov/
+/test-results/
+/playwright-report/
+
+# Node / JS
+node_modules/
+packages/*/dist/
+packages/*/coverage/
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,147 @@
+package sourcemap
+
+import (
+	"encoding/base64"
+	"testing"
+
+	"github.com/Himenon/browser-e2e-coverage-reporter/internal/astgrid"
+	"github.com/Himenon/browser-e2e-coverage-reporter/internal/merger"
+	"github.com/Himenon/browser-e2e-coverage-reporter/internal/model"
+)
+
+func TestNormalizeSourcePathNextJSAndMonorepo(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		repoRoot string
+		appRoot  string
+		wantPath string
+		wantOK   bool
+	}{
+		{
+			name:     "Next.js webpack app file",
+			raw:      "webpack://_N_E/./src/app/page.tsx",
+			repoRoot: "/repo",
+			appRoot:  "apps/web",
+			wantPath: "apps/web/src/app/page.tsx",
+			wantOK:   true,
+		},
+		{
+			name:     "Next.js webpack monorepo shared package with query",
+			raw:      "webpack://_N_E/../../packages/ui/src/Button.tsx?8f2a",
+			repoRoot: "/repo",
+			appRoot:  "apps/web",
+			wantPath: "packages/ui/src/Button.tsx",
+			wantOK:   true,
+		},
+		{
+			name:     "Turbopack project path",
+			raw:      "turbopack:///[project]/packages/ui/src/Card.tsx",
+			repoRoot: "/repo",
+			appRoot:  "apps/web",
+			wantPath: "packages/ui/src/Card.tsx",
+			wantOK:   true,
+		},
+		{
+			name:     "file URI inside monorepo",
+			raw:      "file:///repo/apps/web/src/lib/api.ts",
+			repoRoot: "/repo",
+			appRoot:  "apps/web",
+			wantPath: "apps/web/src/lib/api.ts",
+			wantOK:   true,
+		},
+		{
+			name:     "exclude webpack runtime",
+			raw:      "webpack://_N_E/webpack/runtime/chunk loaded",
+			repoRoot: "/repo",
+			appRoot:  "apps/web",
+			wantOK:   false,
+		},
+		{
+			name:     "exclude node_modules",
+			raw:      "webpack://_N_E/./node_modules/react/index.js",
+			repoRoot: "/repo",
+			appRoot:  "apps/web",
+			wantOK:   false,
+		},
+		{
+			name:     "exclude turbopack internal",
+			raw:      "turbopack:///[turbopack]/browser/dev/hmr.ts",
+			repoRoot: "/repo",
+			appRoot:  "apps/web",
+			wantOK:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := NormalizeSourcePath(tc.raw, tc.repoRoot, tc.appRoot)
+			if ok != tc.wantOK {
+				t.Fatalf("ok: want %v, got %v (path=%q)", tc.wantOK, ok, got)
+			}
+			if ok && got != tc.wantPath {
+				t.Fatalf("path: want %q, got %q", tc.wantPath, got)
+			}
+		})
+	}
+}
+
+func TestParseVLQAndProjectChunks(t *testing.T) {
+	// SourceMap v3 mapping:
+	// gen line 1, col 0 -> src 0, orig line 1, col 0 ("AAAA")
+	// gen line 2, col 0 -> src 0, orig line 2, col 2 ("AACE" -> genCol=0, srcIdx=+0, origLine=+1, origCol=+2)
+	rawMap := `{"version":3,"sources":["webpack://_N_E/../../packages/ui/src/Button.tsx"],"mappings":"AAAA;AACE"}`
+	sm, err := Parse([]byte(rawMap))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	src1, l1, c1, ok1 := sm.OriginalPositionFor(1, 0)
+	if !ok1 || src1 != "webpack://_N_E/../../packages/ui/src/Button.tsx" || l1 != 1 || c1 != 0 {
+		t.Fatalf("line 1 lookup mismatch: (%q, %d, %d, %v)", src1, l1, c1, ok1)
+	}
+	src2, l2, c2, ok2 := sm.OriginalPositionFor(2, 0)
+	if !ok2 || src2 != "webpack://_N_E/../../packages/ui/src/Button.tsx" || l2 != 2 || c2 != 2 {
+		t.Fatalf("line 2 lookup mismatch: (%q, %d, %d, %v)", src2, l2, c2, ok2)
+	}
+
+	// Build a Canonical Source Grid for packages/ui/src/Button.tsx
+	origTSX := "export function Button() {\n  return 'ok';\n}\n"
+	ir := model.NewCoverageIR("/repo")
+	ir.Files["packages/ui/src/Button.tsx"] = astgrid.ScanSource("packages/ui/src/Button.tsx", "@acme/ui", []byte(origTSX))
+
+	// Simulated compiled JS with inline data URI sourcemap
+	encodedMap := base64.StdEncoding.EncodeToString([]byte(rawMap))
+	compiledJS := "function Button(){\n  return 'ok';\n}\n//# sourceMappingURL=data:application/json;base64," + encodedMap
+
+	cm := merger.NewChunkMerger()
+	cm.AddScript("Desktop Chrome", model.EnvCSR, merger.V8ScriptCoverage{
+		URL:    "http://localhost:3000/_next/static/chunks/ui.js",
+		Source: compiledJS,
+		Functions: []merger.V8Function{{
+			FunctionName: "Button",
+			Ranges:       []merger.V8Range{{StartOffset: 0, EndOffset: 34, Count: 3}},
+		}},
+	})
+	cm.AddScript("Mobile Chrome", model.EnvSSR, merger.V8ScriptCoverage{
+		URL:    "http://localhost:3000/_next/static/chunks/ui.js",
+		Source: compiledJS,
+		Functions: []merger.V8Function{{
+			FunctionName: "Button",
+			Ranges:       []merger.V8Range{{StartOffset: 0, EndOffset: 34, Count: 2}},
+		}},
+	})
+
+	ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{
+		MonorepoRoot: "/repo",
+		AppRoot:      "apps/web",
+	})
+
+	fc := ir.Files["packages/ui/src/Button.tsx"]
+	if fc.Lines[1]["Desktop Chrome"].CSR != 3 || fc.Lines[1]["Mobile Chrome"].SSR != 2 {
+		t.Fatalf("unexpected projected counts on line 1: %+v", fc.Lines[1])
+	}
+	if fc.Lines[2]["Desktop Chrome"].CSR != 3 || fc.Lines[2]["Mobile Chrome"].SSR != 2 {
+		t.Fatalf("unexpected projected counts on line 2: %+v", fc.Lines[2])
+	}
+}

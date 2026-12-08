@@ -28,7 +28,7 @@
    - サーバー側は **CDP (`--inspect`) 接続** を基本とし、Next.js のワーカー/子プロセス対策として **`NODE_V8_COVERAGE` ディレクトリの取り込み併用** をサポートする。
 5. **Playwright Sharding 対応**
    - `playwright test --shard=x/y` による複数マシン・複数コンテナ並列実行に対応する。
-   - 各 Shard から軽量な圧縮中間アーティファクト（`.cov.zst`）を出力し、後続ジョブの `merge` コマンドで全 Shard の結果を欠損なく高速統合する。
+   - 各 Shard から軽量な圧縮中間アーティファクト（`.cov.gz`）を出力し、後続ジョブの `merge` コマンドで全 Shard の結果を欠損なく高速統合する。
 6. **出力レポート形式**
    - **静的 HTML レポート**: 全体・Workspace パッケージ別・Playwright Project 別・ファイルツリー・ソースコード行ハイライトを備えたインタラクティブ SPA。
    - **Markdown サマリー**: GitHub Actions Job Summary (`$GITHUB_STEP_SUMMARY`) や PR コメントにそのまま貼れるサマリー表。
@@ -67,7 +67,7 @@ flowchart TB
         Daemon["Collector Daemon & CDP Client<br/>(In-memory Chunk Interval Merger)"]
         SM["Parallel SourceMap & VLQ Decoder<br/>(Monorepo Path Normalizer)"]
         AST["Canonical TS/TSX Scanner<br/>(Workspace Packages & 0% Files)"]
-        IR["Shard IR Writer (.cov.zst)"]
+        IR["Shard IR Writer (.cov.gz)"]
     end
 
     Fix -- "CSR Raw V8 Coverage<br/>+ playwrightProject" --> Daemon
@@ -80,9 +80,9 @@ flowchart TB
     AST --> IR
 
     subgraph MERGE["Post-Shard Merge Step (pwcov merge)"]
-        In1["shard-1.cov.zst"]
-        In2["shard-2.cov.zst"]
-        InN["shard-N.cov.zst"]
+        In1["shard-1.cov.gz"]
+        In2["shard-2.cov.gz"]
+        InN["shard-N.cov.gz"]
         Merger["Go Parallel Vector Merger"]
         OutHTML["Static HTML Report"]
         OutMD["GitHub Actions Markdown"]
@@ -99,7 +99,7 @@ flowchart TB
 | コンポーネント | 実装言語 | 役割 |
 | :--- | :--- | :--- |
 | **`@pwcov/playwright`** | TypeScript | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go デーモンの起動/終了制御）<br/>③ Go バイナリをラップする Node CLI エントリ |
-| **`pwcov` (Core Engine)** | Go | ① Node.js `--inspect` ポートへの CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Zstd 圧縮 Shard IR（`.cov.zst`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成 |
+| **`pwcov` (Core Engine)** | Go（標準ライブラリのみ・ゼロ外部依存） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成 |
 | **Report Viewer UI** | TypeScript (軽量 SPA / Go `embed`) | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト） |
 
 ---
@@ -192,12 +192,12 @@ Next.js（Webpack / Turbopack）が出力する SourceMap 内の `sources` パ�
 
 ## 6. Playwright Sharding 対応設計
 
-### 6.1 事前正規化済み軽量アーティファクト（`.cov.zst`）
+### 6.1 事前正規化済み軽量アーティファクト（`.cov.gz`）
 
-Playwright の `--shard=x/y` では各 Shard が別々の CI コンテナで実行される。Raw V8 JSON と `.next` ビルド一式（数百 MB）をアーティファクト転送するのを避けるため、**各 Shard 終了時に Go Engine が SourceMap 解決まで済ませた正規化中間ファイル `shard-x-of-y.cov.zst`（Zstd 圧縮）を出力する**。
+Playwright の `--shard=x/y` では各 Shard が別々の CI コンテナで実行される。Raw V8 JSON と `.next` ビルド一式（数百 MB）をアーティファクト転送するのを避けるため、**各 Shard 終了時に Go Engine が SourceMap 解決まで済ませた正規化中間ファイル `shard-x-of-y.cov.gz`（Gzip 圧縮 JSON、外部依存ゼロ）を出力する**。
 
 - **アーティファクト容量**: 数百 KB 〜 数 MB 程度（従来の Raw V8 + SourceMap 転送比で 1/50 以下）。
-- **超高速 Merge**: 後続の `pwcov merge` ジョブでは `.next/` ビルド成果物が不要。リポジトリのソースコードと各 Shard の `.cov.zst` を読み込み、ファイル・行・関数・分岐ごとのカウントベクタを加算するだけで **1 秒以内** に全レポートを生成する。
+- **超高速 Merge**: 後続の `pwcov merge` ジョブでは `.next/` ビルド成果物が不要。リポジトリのソースコードと各 Shard の `.cov.gz` を読み込み、ファイル・行・関数・分岐ごとのカウントベクタを加算するだけで **1 秒以内** に全レポートを生成する。
 
 ### 6.2 CI Sharding パイプラインフロー
 
@@ -216,10 +216,10 @@ sequenceDiagram
         Go->>Next: Collect SSR Deltas via CDP (--inspect)
         Matrix->>Next: Stop Server (Flush NODE_V8_COVERAGE workers)
         Go->>Next: Ingest child worker V8 files (PID-deduped)
-        Go->>Matrix: Resolve SourceMaps & Write shard-k-of-N.cov.zst
+        Go->>Matrix: Resolve SourceMaps & Write shard-k-of-N.cov.gz
     end
 
-    Matrix->>MergeJob: Upload shard-*.cov.zst artifacts
+    Matrix->>MergeJob: Upload shard-*.cov.gz artifacts
     MergeJob->>MergeJob: Vector-sum all shards + Scan Monorepo 0% files
     MergeJob->>MergeJob: Generate HTML, Markdown Summary, JSON, LCOV, Cobertura
 ```
@@ -391,12 +391,12 @@ test('商品一覧のSSR表示とフィルタ操作(CSR)', async ({ page }) => {
 ### 9.3 CLI コマンド体系（Sharding マージ等）
 
 ```bash
-# Shard ごとのテスト実行（Reporter が自動で .pwcov/shards/shard-1-of-4.cov.zst を出力）
+# Shard ごとのテスト実行（Reporter が自動で .pwcov/shards/shard-1-of-4.cov.gz を出力）
 npx playwright test --shard=1/4
 
 # 全 Shard 完了後のマージ・全形式レポート一括生成（Go バイナリが高速実行）
-npx pwcov merge \
-  --inputs "./all-shard-artifacts/*.cov.zst" \
+pwcov merge \
+  --inputs "./all-shard-artifacts/*.cov.gz" \
   --root "../.." \
   --output-dir "./coverage-report" \
   --reports "html,markdown,json,lcov,cobertura" \
@@ -412,23 +412,23 @@ npx pwcov merge \
 ```text
 browser-e2e-coverage-reporter/
 ├── SPEC.md
-├── go.mod
+├── AGENTS.md
+├── .github/workflows/ci.yml   # Go vet/test -race、TS adapter ビルド/テスト、Shard マージ検証 CI
+├── go.mod                     # ゼロ外部依存（Go 標準ライブラリのみ）
 ├── cmd/
-│   └── pwcov/                 # Go CLI 本体 (daemon / finalize / merge / report)
+│   └── pwcov/                 # Go CLI 本体 (finalize / merge / version)
 ├── internal/
-│   ├── cdp/                   # Node --inspect 用 Go CDP WebSocket クライアント
-│   ├── v8ingest/              # CSR ストリーム受信・NODE_V8_COVERAGE 読込 & PID 重複排除
-│   ├── merger/                # ユニークチャンク単位のバイト区間マージ (Project × Env ベクタ)
+│   ├── model/                 # CoverageIR, FileCoverage, ProjectCounts, EnvCount, スコア算出
+│   ├── cdp/                   # Node --inspect 用 Pure-Go RFC 6455 CDP WebSocket クライアント
+│   ├── v8ingest/              # CSR JSONL ストリーム受信・NODE_V8_COVERAGE 読込 & PID 重複排除
+│   ├── merger/                # ユニークチャンク単位のネストバイト区間マージ (Project × Env ベクタ)
 │   ├── sourcemap/             # 並列 VLQ SourceMap v3 デコーダ & Next.js / Monorepo パス正規化
-│   ├── workspace/             # Monorepo パッケージ自動検出 (pnpm / npm / yarn workspaces)
+│   ├── workspace/             # Monorepo パッケージ自動検出 (pnpm-workspace.yaml / package.json)
 │   ├── astgrid/               # TS/TSX/JS 高速スキャナ (Lines / Functions / Branches & 0% ファイル抽出)
-│   ├── shard/                 # Zstd 圧縮 IR (.cov.zst) 読み書き & Shard 間ベクタ統合
-│   └── report/                # HTML / Markdown / JSON / LCOV / Cobertura ジェネレータ
-├── packages/
-│   ├── playwright/            # @pwcov/playwright (TS Fixture, Reporter, Go バイナリランチャー)
-│   └── report-ui/             # 静的 HTML レポート用 SPA (ビルド成果物を Go バイナリへ embed)
-└── examples/
-    └── nextjs-monorepo/       # apps/web (Next.js App Router) + packages/ui の検証用サンプル
+│   ├── shard/                 # Gzip 圧縮 IR (.cov.gz) 読み書き & 可換・結合的 Shard マージ
+│   └── report/                # 静的インタラクティブ HTML / Markdown / JSON / LCOV / Cobertura 生成
+└── packages/
+    └── playwright/            # @pwcov/playwright (薄い TS Fixture, Reporter, Go バイナリランチャー)
 ```
 
 ### 10.2 実装ロードマップ
