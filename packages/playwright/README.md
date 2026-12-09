@@ -1,24 +1,31 @@
 # @himenon/browser-e2e-coverage-reporter
 
-High-speed Playwright E2E coverage reporter powered by a native Go core engine (`pwcov`), supporting:
+Playwright の E2E テスト実行時に、ブラウザ（CSR）およびサーバー（Next.js SSR / ISR / Server Actions / Route Handlers）のカバレッジを収集・可視化する **TypeScript Playwright アダプタ** です。
 
-- **CSR + Next.js SSR / ISR / Route Handlers**: Browser V8 coverage via Playwright CDP + Server-side CDP (`--inspect`) and `NODE_V8_COVERAGE` (with PID deduplication)
-- **Two-axis Project Aggregation**: Monorepo Workspace Projects (`apps/web`, `packages/ui`, ...) × Playwright `projects` (`Desktop Chrome`, `Mobile Chrome`, ...)
-- **Untouched 0% Files**: Canonical TS/TSX/JS scanning includes never-loaded source files in `Lines`, `Functions`, and `Branches`
-- **Playwright Sharding**: Lightweight `.cov.gz` shard IRs merged in `< 1s` via `npx pwcov merge` without needing `.next/` build artifacts
-- **Zero-dependency Prebuilt Go Binaries**: Automatically installed via npm `optionalDependencies` (`darwin`, `linux`, `win32` × `arm64`, `x64`)
+重い V8 区間マージ・SourceMap デコード・ソース走査・Shard マージ・レポート生成は `optionalDependencies` 経由で自動インストールされる Go 製ネイティブバイナリ（`pwcov`）に委譲するため、大規模プロジェクトでも高速に動作します。
 
-## Installation
+## インストール
 
 ```bash
-npm install -D @himenon/browser-e2e-coverage-reporter
-# or
 pnpm add -D @himenon/browser-e2e-coverage-reporter
+# または
+npm install -D @himenon/browser-e2e-coverage-reporter
 ```
 
-## Quick Start
+実行環境の OS / CPU に一致する以下のバイナリパッケージが自動的にインストールされます（`postinstall` でのネットワークダウンロードは不要です）。
 
-### 1. Configure `playwright.config.ts`
+- `@himenon/browser-e2e-coverage-reporter-darwin-arm64`
+- `@himenon/browser-e2e-coverage-reporter-darwin-x64`
+- `@himenon/browser-e2e-coverage-reporter-linux-arm64`
+- `@himenon/browser-e2e-coverage-reporter-linux-x64`
+- `@himenon/browser-e2e-coverage-reporter-win32-arm64`
+- `@himenon/browser-e2e-coverage-reporter-win32-x64`
+
+※ ローカルビルド済みバイナリを使いたい場合は環境変数 `PWCOV_BIN=/path/to/pwcov` または Reporter オプション `binaryPath` で上書きできます。
+
+## 使い方
+
+### 1. `playwright.config.ts` に Reporter を追加
 
 ```ts
 import { defineConfig, devices } from '@playwright/test';
@@ -47,24 +54,40 @@ export default defineConfig({
 });
 ```
 
-### 2. Import `test` from `@himenon/browser-e2e-coverage-reporter/test`
+### 2. テストコードで専用 Fixture を import
 
 ```ts
-import { test, expect } from '@himenon/browser-e2e-coverage-reporter/test';
+import { expect, test } from '@himenon/browser-e2e-coverage-reporter/test';
 
-test('homepage renders and interacts', async ({ page }) => {
+test('トップページの表示と操作', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading')).toBeVisible();
 });
 ```
 
-### 3. Merge Playwright Shards in CI
+### 3. Playwright Sharding のマージ（CI 連携）
+
+`playwright test --shard=1/4` 〜 `4/4` を実行すると各 Shard が `.pwcov/shards/shard-x-of-4.cov.gz` を出力します。後続ジョブで `pwcov merge` を実行すると全 Shard を統合できます。
 
 ```bash
-npx pwcov merge \
+pnpm exec pwcov merge \
   --inputs "./all-shards/*.cov.gz" \
   --root "." \
+  --include "apps/**/src/**/*.{ts,tsx}" \
   --output-dir "./coverage-report" \
   --reports "html,markdown,json,lcov,cobertura" \
   --github-summary
+```
+
+## パッケージ単体の開発コマンド
+
+```bash
+# 型チェック (tsrs)
+pnpm --filter @himenon/browser-e2e-coverage-reporter run typecheck
+
+# ビルド (tsc)
+pnpm --filter @himenon/browser-e2e-coverage-reporter run build
+
+# ユニットテスト
+pnpm --filter @himenon/browser-e2e-coverage-reporter run test
 ```
