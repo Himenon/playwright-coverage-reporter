@@ -17,6 +17,64 @@ Playwright 連携部分のみを薄い TypeScript アダプタ（`@himenon/brows
 - **Playwright Sharding 対応**: 各 Shard から軽量の Gzip 圧縮 IR（`.cov.gz`）を出力し、`pwcov merge` で `.next/` 等のビルド成果物なしに高速統合できます。
 - **多彩なレポート出力**: インタラクティブ静的 HTML / GitHub Actions 用 Markdown サマリー / JSON / LCOV / Cobertura。
 
+## インストール
+
+```bash
+pnpm add -D @himenon/browser-e2e-coverage-reporter
+# または
+npm install -D @himenon/browser-e2e-coverage-reporter
+```
+
+実行環境の OS / CPU（`darwin` / `linux` / `win32` × `arm64` / `x64`）に対応する Go バイナリパッケージが `optionalDependencies` 経由で自動インストールされます。
+
+### クイックスタート
+
+1. `playwright.config.ts` に Reporter を追加します。
+
+```ts
+import { defineConfig, devices } from '@playwright/test';
+import { withCoverageReporter } from '@himenon/browser-e2e-coverage-reporter';
+
+export default defineConfig({
+  projects: [
+    { name: 'Desktop Chrome', use: { ...devices['Desktop Chrome'] } },
+    { name: 'Mobile Chrome', use: { ...devices['Pixel 7'] } },
+  ],
+  reporter: [
+    ['list'],
+    withCoverageReporter({
+      rootDir: '.',
+      include: ['src/**/*.{ts,tsx}'],
+      outputDir: './coverage',
+      reports: ['html', 'markdown', 'json', 'lcov', 'cobertura'],
+    }),
+  ],
+});
+```
+
+2. テストコードで `@himenon/browser-e2e-coverage-reporter/test` の `test` を利用します。
+
+```ts
+import { expect, test } from '@himenon/browser-e2e-coverage-reporter/test';
+
+test('トップページの表示', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading')).toBeVisible();
+});
+```
+
+3. Sharding 実行後の統合は付属の `pwcov` CLI を実行します。
+
+```bash
+pnpm exec pwcov merge \
+  --inputs "./all-shards/*.cov.gz" \
+  --root "." \
+  --include "src/**/*.{ts,tsx}" \
+  --output-dir "./coverage-report" \
+  --reports "html,markdown,json,lcov,cobertura" \
+  --github-summary
+```
+
 ## リポジトリ構成
 
 | パス                                                             | 概要                                                                                                     |
