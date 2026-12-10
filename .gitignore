@@ -4,6 +4,8 @@
 /pwcov
 *.exe
 *.cov.zst
+packages/pwcov/internal/report/assets/*
+!packages/pwcov/internal/report/assets/.gitkeep
 
 # Coverage & test outputs
 /coverage/

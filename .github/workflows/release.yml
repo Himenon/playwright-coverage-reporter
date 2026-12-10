@@ -85,6 +85,14 @@ jobs:
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "npm_tag=${NPM_TAG}" >> "$GITHUB_OUTPUT"
 
+      - name: Install, lint, typecheck (tsrs), build & test via pnpm
+        run: |
+          pnpm install --ignore-scripts
+          pnpm run lint
+          pnpm run typecheck
+          pnpm run build
+          pnpm run test:ts
+
       - name: Verify Go core engine
         working-directory: packages/pwcov
         run: |
@@ -111,14 +119,6 @@ jobs:
           '
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-
-      - name: Install, lint, typecheck (tsrs), build & test via pnpm
-        run: |
-          pnpm install --ignore-scripts
-          pnpm run lint
-          pnpm run typecheck
-          pnpm run build
-          pnpm run test:ts
 
       - name: Smoke test CLI wrapper with built linux-x64 Go binary
         run: |

@@ -42,6 +42,8 @@ func TestGenerateAllReportFormats(t *testing.T) {
 
 	expectedFiles := []string{
 		"index.html",
+		"coverage-data.json",
+		"coverage-data.js",
 		"coverage-summary.md",
 		"coverage-summary.json",
 		"coverage-final.json",
@@ -67,7 +69,17 @@ func TestGenerateAllReportFormats(t *testing.T) {
 	}
 
 	htmlBytes, _ := os.ReadFile(filepath.Join(outDir, "index.html"))
-	if !strings.Contains(string(htmlBytes), "Desktop Chrome") || !strings.Contains(string(htmlBytes), "@acme/ui") {
-		t.Fatalf("expected embedded IR data in index.html")
+	if !strings.Contains(string(htmlBytes), "coverage-data.js") {
+		t.Fatalf("expected coverage-data.js script reference in index.html")
+	}
+
+	dataJSONBytes, _ := os.ReadFile(filepath.Join(outDir, "coverage-data.json"))
+	if !strings.Contains(string(dataJSONBytes), "Desktop Chrome") || !strings.Contains(string(dataJSONBytes), "@acme/ui") {
+		t.Fatalf("expected IR data in coverage-data.json")
+	}
+
+	dataJSBytes, _ := os.ReadFile(filepath.Join(outDir, "coverage-data.js"))
+	if !strings.HasPrefix(string(dataJSBytes), "window.PWCOV_DATA = ") {
+		t.Fatalf("expected window.PWCOV_DATA assignment in coverage-data.js")
 	}
 }

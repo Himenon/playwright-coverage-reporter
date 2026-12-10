@@ -9,6 +9,8 @@
     "fmt:check": "oxfmt --check",
     "typecheck": "pnpm -r run typecheck",
     "build": "pnpm -r run build",
+    "build:ui": "pnpm --filter @himenon/report-ui run build",
+    "build:go": "pnpm run build:ui && cd packages/pwcov && go build -o ../../bin/pwcov ./cmd/pwcov",
     "test:ts": "pnpm -r run test",
     "test:go": "cd packages/pwcov && go test -race -count=1 ./...",
     "test": "pnpm run test:go && pnpm run test:ts",

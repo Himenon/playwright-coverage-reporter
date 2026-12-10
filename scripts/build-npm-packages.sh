@@ -10,6 +10,9 @@ BASE_NAME="playwright-coverage-reporter"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
+echo "Building @himenon/report-ui static assets for Go embed..."
+pnpm --filter @himenon/report-ui run build
+
 rm -rf "$OUT_BASE"
 mkdir -p "$OUT_BASE"
 

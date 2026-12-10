@@ -8,6 +8,7 @@
 | :--------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
 | [packages/playwright/README.md](./packages/playwright/README.md) | `@himenon/playwright-coverage-reporter` — Playwright Fixture / Reporter および `pwcov` CLI ラッパー      |
 | [packages/pwcov/README.md](./packages/pwcov/README.md)           | Go コアエンジン（`pwcov` バイナリ、CDP クライアント、SourceMap デコーダ、レポーター）                    |
+| `packages/report-ui/`                                            | `@himenon/report-ui` — Vite + React + TypeScript 静的 HTML カバレッジレポート SPA（Go `embed` 同梱）     |
 | [examples/sample-app/README.md](./examples/sample-app/README.md) | `pnpm workspace:*` エイリアス経由の軽量 Playwright + Sharding 動作確認サンプル                           |
 | [examples/nextjs-app/README.md](./examples/nextjs-app/README.md) | Next.js 16（Turbopack, `'use cache'` / `'use client'` / `'use server'`, PPR, Route Handler）検証サンプル |
 | [SPEC.md](./SPEC.md)                                             | 全体アーキテクチャ・データモデル・処理パイプライン仕様書                                                 |
@@ -23,8 +24,8 @@ mise install
 # 2. 依存パッケージのインストール & lefthook (pre-commit: oxlint / oxfmt) セットアップ
 pnpm install
 
-# 3. ローカル用 Go バイナリ (bin/pwcov) のビルド
-(cd packages/pwcov && go build -o ../../bin/pwcov ./cmd/pwcov)
+# 3. 静的レポート UI ビルド + ローカル用 Go バイナリ (bin/pwcov) のビルド
+pnpm run build:go
 ```
 
 ## 開発コマンド

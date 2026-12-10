@@ -19,6 +19,11 @@ jobs:
 
       - uses: jdx/mise-action@v5
 
+      - name: Build static report UI assets for Go embed
+        run: |
+          pnpm install --ignore-scripts
+          pnpm --filter @himenon/report-ui run build
+
       - name: Run go vet
         working-directory: packages/pwcov
         run: go vet ./...

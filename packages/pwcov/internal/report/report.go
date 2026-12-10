@@ -81,11 +81,7 @@ func Generate(ir *model.CoverageIR, opts Options) error {
 				return err
 			}
 		case "html":
-			htmlStr, err := RenderHTML(ir, opts.SourceRoot)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(filepath.Join(opts.OutputDir, "index.html"), []byte(htmlStr), 0o644); err != nil {
+			if err := WriteHTMLReport(ir, opts.SourceRoot, opts.OutputDir); err != nil {
 				return err
 			}
 		}

@@ -12,6 +12,7 @@
     "**/next-env.d.ts",
     "pnpm-lock.yaml",
     "coverage/**",
-    ".pwcov/**"
+    ".pwcov/**",
+    "packages/pwcov/internal/report/assets/**"
   ]
 }

@@ -309,9 +309,12 @@ $$
 
 ## 8. 可視化・レポート出力仕様
 
-### 8.1 静的 HTML レポート（インタラクティブ SPA）
+### 8.1 静的 HTML レポート（インタラクティブ SPA / `packages/report-ui`）
 
-ローカルでも CI アーティファクトからでもブラウザで直接開ける高速静的 HTML を出力する。
+ローカル（`file://`）でも GitHub Pages 等の静的ホスティングでもそのまま開ける高速静的 SPA（Vite + React + TypeScript で事前ビルドし、Go バイナリへ `//go:embed` で同梱）を出力する。レポートデータは `coverage-data.json`（HTTP `fetch` 用）および `coverage-data.js`（`file://` フォールバック用）として分離出力する。
+
+0. **URL 同期（Hash ルーティング）**:
+   - タブ（`#/files`, `#/workspace`, `#/matrix`）、ファイル詳細（`#/file/<path>`）、フィルタ（`ws`, `pw`, `env`, `q`, `untouched`）、および選択行（`line=<N>`）をすべて URL ハッシュ＆クエリパラメータに双方向同期し、ページリロード・ブラウザ戻る/進む・URL 共有で完全に状態を復元できる。
 
 1. **トップサマリー & 3 次元フィルタバー**
    - **Overall Score カード**: `Lines` / `Branches` / `Functions` のスコア（%・`covered / total`・ステータスカラー）。
@@ -455,7 +458,8 @@ playwright-coverage-reporter/
     │       ├── workspace/     # Monorepo パッケージ自動検出 (pnpm-workspace.yaml / package.json)
     │       ├── astgrid/       # TS/TSX/JS 高速スキャナ (Lines / Functions / Branches & 0% ファイル抽出)
     │       ├── shard/         # Gzip 圧縮 IR (.cov.gz) 読み書き & 可換・結合的 Shard マージ
-    │       └── report/        # 静的インタラクティブ HTML / Markdown / JSON / LCOV / Cobertura 生成
+    │       └── report/        # 静的インタラクティブ HTML (go:embed) / Markdown / JSON / LCOV / Cobertura 生成
+    ├── report-ui/             # @himenon/report-ui (Vite + React + TypeScript 静的レポート SPA、Hash URL 同期)
     └── playwright/            # @himenon/playwright-coverage-reporter (薄い TS Fixture, Reporter, bin/pwcov.mjs)
 └── examples/
     ├── sample-app/            # pnpm workspace:* エイリアス経由の軽量 Playwright + Sharding 動作確認用サンプル
