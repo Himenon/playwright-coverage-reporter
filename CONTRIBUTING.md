@@ -6,7 +6,7 @@
 
 | パス                                                             | 概要                                                                                                     |
 | :--------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
-| [packages/playwright/README.md](./packages/playwright/README.md) | `@himenon/browser-e2e-coverage-reporter` — Playwright Fixture / Reporter および `pwcov` CLI ラッパー     |
+| [packages/playwright/README.md](./packages/playwright/README.md) | `@himenon/playwright-coverage-reporter` — Playwright Fixture / Reporter および `pwcov` CLI ラッパー      |
 | [packages/pwcov/README.md](./packages/pwcov/README.md)           | Go コアエンジン（`pwcov` バイナリ、CDP クライアント、SourceMap デコーダ、レポーター）                    |
 | [examples/sample-app/README.md](./examples/sample-app/README.md) | `pnpm workspace:*` エイリアス経由の軽量 Playwright + Sharding 動作確認サンプル                           |
 | [examples/nextjs-app/README.md](./examples/nextjs-app/README.md) | Next.js 16（Turbopack, `'use cache'` / `'use client'` / `'use server'`, PPR, Route Handler）検証サンプル |
@@ -55,8 +55,8 @@ pnpm run test
 
 GitHub リポジトリの Secrets に **`NPM_TOKEN`** を設定した上で、`v*` タグを push すると [.github/workflows/release.yml](./.github/workflows/release.yml) により以下の 7 パッケージが `--access public --provenance` 付きで自動公開されます（GitHub Actions UI からの手動 `workflow_dispatch` + `dry_run` 実行にも対応）。
 
-- `@himenon/browser-e2e-coverage-reporter`
-- `@himenon/browser-e2e-coverage-reporter-{darwin,linux,win32}-{arm64,x64}`（6 プラットフォーム分の Go バイナリ）
+- `@himenon/playwright-coverage-reporter`
+- `@himenon/playwright-coverage-reporter-{darwin,linux,win32}-{arm64,x64}`（6 プラットフォーム分の Go バイナリ）
 
 ```bash
 git tag v0.1.0

@@ -2,7 +2,7 @@
 
 Playwright を用いた E2E テスト実行時に、対象アプリケーションの実装カバレッジスコアを高速・正確に計測・可視化するツールです。
 
-Playwright 連携のみを薄い TypeScript アダプタ（`@himenon/browser-e2e-coverage-reporter`）で行い、V8 カバレッジ区間マージ・SourceMap v3（Indexed Source Map 含む）並列デコード・TS/TSX ソース走査・Shard 統合・レポート生成を Go 製ネイティブバイナリ（`pwcov`）で高速実行します。
+Playwright 連携のみを薄い TypeScript アダプタ（`@himenon/playwright-coverage-reporter`）で行い、V8 カバレッジ区間マージ・SourceMap v3（Indexed Source Map 含む）並列デコード・TS/TSX ソース走査・Shard 統合・レポート生成を Go 製ネイティブバイナリ（`pwcov`）で高速実行します。
 
 ## 主な機能
 
@@ -20,9 +20,9 @@ Playwright 連携のみを薄い TypeScript アダプタ（`@himenon/browser-e2e
 ## インストール手順
 
 ```bash
-pnpm add -D @himenon/browser-e2e-coverage-reporter
+pnpm add -D @himenon/playwright-coverage-reporter
 # または
-npm install -D @himenon/browser-e2e-coverage-reporter
+npm install -D @himenon/playwright-coverage-reporter
 ```
 
 実行環境の OS / CPU（`darwin` / `linux` / `win32` × `arm64` / `x64`）に対応する Go バイナリパッケージが `optionalDependencies` 経由で自動インストールされます。
@@ -31,7 +31,7 @@ npm install -D @himenon/browser-e2e-coverage-reporter
 
 ```ts
 import { defineConfig, devices } from '@playwright/test';
-import { withCoverageReporter } from '@himenon/browser-e2e-coverage-reporter';
+import { withCoverageReporter } from '@himenon/playwright-coverage-reporter';
 
 export default defineConfig({
   projects: [
@@ -53,7 +53,7 @@ export default defineConfig({
 ### 2. テストコードで専用 Fixture を import
 
 ```ts
-import { expect, test } from '@himenon/browser-e2e-coverage-reporter/test';
+import { expect, test } from '@himenon/playwright-coverage-reporter/test';
 
 test('トップページの表示', async ({ page }) => {
   await page.goto('/');

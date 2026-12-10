@@ -1,5 +1,5 @@
 {
-  "name": "@himenon/browser-e2e-coverage-reporter",
+  "name": "@himenon/playwright-coverage-reporter",
   "version": "0.1.0",
   "description": "High-speed Playwright E2E coverage reporter (CDP CSR + Next.js SSR/ISR + Sharding) powered by a native Go core engine",
   "keywords": [
@@ -66,12 +66,12 @@
     "@playwright/test": ">=1.50.0"
   },
   "optionalDependencies": {
-    "@himenon/browser-e2e-coverage-reporter-darwin-arm64": "0.1.0",
-    "@himenon/browser-e2e-coverage-reporter-darwin-x64": "0.1.0",
-    "@himenon/browser-e2e-coverage-reporter-linux-arm64": "0.1.0",
-    "@himenon/browser-e2e-coverage-reporter-linux-x64": "0.1.0",
-    "@himenon/browser-e2e-coverage-reporter-win32-arm64": "0.1.0",
-    "@himenon/browser-e2e-coverage-reporter-win32-x64": "0.1.0"
+    "@himenon/playwright-coverage-reporter-darwin-arm64": "0.1.0",
+    "@himenon/playwright-coverage-reporter-darwin-x64": "0.1.0",
+    "@himenon/playwright-coverage-reporter-linux-arm64": "0.1.0",
+    "@himenon/playwright-coverage-reporter-linux-x64": "0.1.0",
+    "@himenon/playwright-coverage-reporter-win32-arm64": "0.1.0",
+    "@himenon/playwright-coverage-reporter-win32-x64": "0.1.0"
   },
   "engines": {
     "node": ">=22.0.0"

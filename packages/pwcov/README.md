@@ -1,6 +1,6 @@
 # pwcov (Go コアエンジン)
 
-`@himenon/browser-e2e-coverage-reporter` の重い集計・解析処理を担う **Go 製ネイティブコアエンジン** です。外部 Go モジュールへの依存を持たず（Go 標準ライブラリのみ）、`CGO_ENABLED=0` で全 6 プラットフォーム向けの単一静的バイナリを高速に生成できます。
+`@himenon/playwright-coverage-reporter` の重い集計・解析処理を担う **Go 製ネイティブコアエンジン** です。外部 Go モジュールへの依存を持たず（Go 標準ライブラリのみ）、`CGO_ENABLED=0` で全 6 プラットフォーム向けの単一静的バイナリを高速に生成できます。
 
 ## パッケージ構成
 

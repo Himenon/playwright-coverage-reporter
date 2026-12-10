@@ -1,4 +1,4 @@
-import { expect, test } from '@himenon/browser-e2e-coverage-reporter/test';
+import { expect, test } from '@himenon/playwright-coverage-reporter/test';
 
 test('renders SSR greeting and increments CSR counter', async ({ page }) => {
   await page.goto('/');

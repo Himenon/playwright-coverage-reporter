@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   release:
-    name: Build & Publish @himenon/browser-e2e-coverage-reporter
+    name: Build & Publish @himenon/playwright-coverage-reporter
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -103,7 +103,7 @@ jobs:
             pnpm publish "$dir" $PUBLISH_FLAGS
           done
 
-      - name: Publish @himenon/browser-e2e-coverage-reporter to npm
+      - name: Publish @himenon/playwright-coverage-reporter to npm
         working-directory: packages/playwright
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -10,7 +10,7 @@ const result = spawnSync(binary, process.argv.slice(2), {
 if (result.error) {
   console.error(
     `pwcov: failed to launch binary (${binary}): ${result.error.message}\n` +
-      `Ensure the platform binary package @himenon/browser-e2e-coverage-reporter-${process.platform}-${process.arch} is installed, or set PWCOV_BIN.`,
+      `Ensure the platform binary package @himenon/playwright-coverage-reporter-${process.platform}-${process.arch} is installed, or set PWCOV_BIN.`,
   );
   process.exit(1);
 }

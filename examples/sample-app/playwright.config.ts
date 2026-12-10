@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { withCoverageReporter } from '@himenon/browser-e2e-coverage-reporter';
+import { withCoverageReporter } from '@himenon/playwright-coverage-reporter';
 
 export default defineConfig({
   testDir: './e2e',

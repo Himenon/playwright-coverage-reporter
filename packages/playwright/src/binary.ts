@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { CoverageReporterOptions } from './types.js';
 
 export const PACKAGE_SCOPE = '@himenon';
-export const PACKAGE_BASE_NAME = 'browser-e2e-coverage-reporter';
+export const PACKAGE_BASE_NAME = 'playwright-coverage-reporter';
 
 const require = createRequire(import.meta.url);
 

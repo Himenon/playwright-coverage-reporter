@@ -11,7 +11,7 @@
     "coverage:merge": "pwcov merge --inputs '.pwcov/shards/*.cov.gz' --root '../..' --include 'examples/sample-app/src/**/*.{ts,tsx}' --output-dir './coverage-merged' --reports 'html,markdown,json,lcov,cobertura'"
   },
   "devDependencies": {
-    "@himenon/browser-e2e-coverage-reporter": "workspace:*",
+    "@himenon/playwright-coverage-reporter": "workspace:*",
     "@playwright/test": "1.65.2"
   }
 }

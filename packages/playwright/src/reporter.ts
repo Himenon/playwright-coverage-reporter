@@ -53,7 +53,7 @@ export class CoverageReporter implements Reporter {
 export function withCoverageReporter(
   options: CoverageReporterOptions = {},
 ): [string, CoverageReporterOptions] {
-  return ['@himenon/browser-e2e-coverage-reporter', options];
+  return ['@himenon/playwright-coverage-reporter', options];
 }
 
 export default CoverageReporter;

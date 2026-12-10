@@ -18,7 +18,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@himenon/browser-e2e-coverage-reporter": "workspace:*",
+    "@himenon/playwright-coverage-reporter": "workspace:*",
     "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",

@@ -141,7 +141,7 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm --filter @himenon/sample-app exec playwright install --with-deps chromium
 
-      - name: Run single-run and 2-shard Playwright E2E with @himenon/browser-e2e-coverage-reporter
+      - name: Run single-run and 2-shard Playwright E2E with @himenon/playwright-coverage-reporter
         env:
           PWCOV_BIN: ${{ github.workspace }}/bin/pwcov
         run: |
@@ -170,7 +170,7 @@ jobs:
         run: |
           chmod +x bin/pwcov
           pnpm install --ignore-scripts
-          pnpm --filter @himenon/browser-e2e-coverage-reporter run build
+          pnpm --filter @himenon/playwright-coverage-reporter run build
           pnpm --filter @himenon/nextjs-app run build
 
       - name: Install Playwright Chromium

@@ -1,6 +1,6 @@
 # examples/nextjs-app
 
-**Next.js 16（App Router + Turbopack + Cache Components + Partial Prefetching）** 環境で `@himenon/browser-e2e-coverage-reporter` を動かすサンプルプロジェクトです。
+**Next.js 16（App Router + Turbopack + Cache Components + Partial Prefetching）** 環境で `@himenon/playwright-coverage-reporter` を動かすサンプルプロジェクトです。
 
 ## 検証している Next.js 16 機能とファイル
 
@@ -23,7 +23,7 @@
 ```bash
 # 依存インストール & TS アダプタビルド
 pnpm install
-pnpm --filter @himenon/browser-e2e-coverage-reporter run build
+pnpm --filter @himenon/playwright-coverage-reporter run build
 
 # ローカル Go バイナリのビルド
 (cd packages/pwcov && go build -o ../../bin/pwcov ./cmd/pwcov)

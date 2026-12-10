@@ -1,4 +1,4 @@
-# @himenon/browser-e2e-coverage-reporter
+# @himenon/playwright-coverage-reporter
 
 Playwright の E2E テスト実行時に、ブラウザ（CSR）およびサーバー（Next.js SSR / ISR / Server Actions / Route Handlers）のカバレッジを収集・可視化する **TypeScript Playwright アダプタ** です。
 
@@ -7,19 +7,19 @@ Playwright の E2E テスト実行時に、ブラウザ（CSR）およびサー�
 ## インストール
 
 ```bash
-pnpm add -D @himenon/browser-e2e-coverage-reporter
+pnpm add -D @himenon/playwright-coverage-reporter
 # または
-npm install -D @himenon/browser-e2e-coverage-reporter
+npm install -D @himenon/playwright-coverage-reporter
 ```
 
 実行環境の OS / CPU に一致する以下のバイナリパッケージが自動的にインストールされます（`postinstall` でのネットワークダウンロードは不要です）。
 
-- `@himenon/browser-e2e-coverage-reporter-darwin-arm64`
-- `@himenon/browser-e2e-coverage-reporter-darwin-x64`
-- `@himenon/browser-e2e-coverage-reporter-linux-arm64`
-- `@himenon/browser-e2e-coverage-reporter-linux-x64`
-- `@himenon/browser-e2e-coverage-reporter-win32-arm64`
-- `@himenon/browser-e2e-coverage-reporter-win32-x64`
+- `@himenon/playwright-coverage-reporter-darwin-arm64`
+- `@himenon/playwright-coverage-reporter-darwin-x64`
+- `@himenon/playwright-coverage-reporter-linux-arm64`
+- `@himenon/playwright-coverage-reporter-linux-x64`
+- `@himenon/playwright-coverage-reporter-win32-arm64`
+- `@himenon/playwright-coverage-reporter-win32-x64`
 
 ※ ローカルビルド済みバイナリを使いたい場合は環境変数 `PWCOV_BIN=/path/to/pwcov` または Reporter オプション `binaryPath` で上書きできます。
 
@@ -29,7 +29,7 @@ npm install -D @himenon/browser-e2e-coverage-reporter
 
 ```ts
 import { defineConfig, devices } from '@playwright/test';
-import { withCoverageReporter } from '@himenon/browser-e2e-coverage-reporter';
+import { withCoverageReporter } from '@himenon/playwright-coverage-reporter';
 
 export default defineConfig({
   projects: [
@@ -57,7 +57,7 @@ export default defineConfig({
 ### 2. テストコードで専用 Fixture を import
 
 ```ts
-import { expect, test } from '@himenon/browser-e2e-coverage-reporter/test';
+import { expect, test } from '@himenon/playwright-coverage-reporter/test';
 
 test('トップページの表示と操作', async ({ page }) => {
   await page.goto('/');
@@ -83,11 +83,11 @@ pnpm exec pwcov merge \
 
 ```bash
 # 型チェック (tsrs)
-pnpm --filter @himenon/browser-e2e-coverage-reporter run typecheck
+pnpm --filter @himenon/playwright-coverage-reporter run typecheck
 
 # ビルド (tsc)
-pnpm --filter @himenon/browser-e2e-coverage-reporter run build
+pnpm --filter @himenon/playwright-coverage-reporter run build
 
 # ユニットテスト
-pnpm --filter @himenon/browser-e2e-coverage-reporter run test
+pnpm --filter @himenon/playwright-coverage-reporter run test
 ```

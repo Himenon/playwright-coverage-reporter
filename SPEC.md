@@ -96,11 +96,11 @@ flowchart TB
 
 ### 3.2 コンポーネント役割分担
 
-| コンポーネント                               | 実装言語                               | 役割                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| :------------------------------------------- | :------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`@himenon/browser-e2e-coverage-reporter`** | TypeScript                             | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go バイナリ実行）<br/>③ `optionalDependencies`（`@himenon/browser-e2e-coverage-reporter-<os>-<arch>` 6 プラットフォーム）経由で Go バイナリを透過解決する `pwcov` CLI ラッパー                                                                                                            |
-| **`pwcov` (Core Engine)**                    | Go（標準ライブラリのみ・ゼロ外部依存） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成 |
-| **Report Viewer UI**                         | TypeScript (軽量 SPA / Go `embed`)     | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト）                                                                                                                                                                                                                                                                                                                                                 |
+| コンポーネント                              | 実装言語                               | 役割                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| :------------------------------------------ | :------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@himenon/playwright-coverage-reporter`** | TypeScript                             | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go バイナリ実行）<br/>③ `optionalDependencies`（`@himenon/playwright-coverage-reporter-<os>-<arch>` 6 プラットフォーム）経由で Go バイナリを透過解決する `pwcov` CLI ラッパー                                                                                                             |
+| **`pwcov` (Core Engine)**                   | Go（標準ライブラリのみ・ゼロ外部依存） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成 |
+| **Report Viewer UI**                        | TypeScript (軽量 SPA / Go `embed`)     | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト）                                                                                                                                                                                                                                                                                                                                                 |
 
 ---
 
@@ -350,7 +350,7 @@ PR レビューや CI サマリー画面で一目で状況を把握できる Mar
 
 ```ts
 import { defineConfig, devices } from '@playwright/test';
-import { withCoverageReporter } from '@himenon/browser-e2e-coverage-reporter';
+import { withCoverageReporter } from '@himenon/playwright-coverage-reporter';
 
 export default defineConfig({
   projects: [
@@ -390,10 +390,10 @@ export default defineConfig({
 
 ### 9.2 テストファイル側の利用方法
 
-Playwright 標準の `test` を `@himenon/browser-e2e-coverage-reporter/test` に置き換える（または既存カスタム Fixture に `coverageFixture` を合成する）だけで動作する。
+Playwright 標準の `test` を `@himenon/playwright-coverage-reporter/test` に置き換える（または既存カスタム Fixture に `coverageFixture` を合成する）だけで動作する。
 
 ```ts
-import { test, expect } from '@himenon/browser-e2e-coverage-reporter/test';
+import { test, expect } from '@himenon/playwright-coverage-reporter/test';
 
 test('商品一覧のSSR表示とフィルタ操作(CSR)', async ({ page }) => {
   await page.goto('/products');
@@ -453,7 +453,7 @@ browser-e2e-coverage-reporter/
     │       ├── astgrid/       # TS/TSX/JS 高速スキャナ (Lines / Functions / Branches & 0% ファイル抽出)
     │       ├── shard/         # Gzip 圧縮 IR (.cov.gz) 読み書き & 可換・結合的 Shard マージ
     │       └── report/        # 静的インタラクティブ HTML / Markdown / JSON / LCOV / Cobertura 生成
-    └── playwright/            # @himenon/browser-e2e-coverage-reporter (薄い TS Fixture, Reporter, bin/pwcov.mjs)
+    └── playwright/            # @himenon/playwright-coverage-reporter (薄い TS Fixture, Reporter, bin/pwcov.mjs)
 └── examples/
     ├── sample-app/            # pnpm workspace:* エイリアス経由の軽量 Playwright + Sharding 動作確認用サンプル
     └── nextjs-app/            # Next.js 16 (Turbopack, Cache Components, "use cache"/"use client"/"use server", PPR, Route Handler) 検証用サンプル

@@ -1,6 +1,6 @@
 # examples/sample-app
 
-`pnpm` のワークスペースエイリアス（`"@himenon/browser-e2e-coverage-reporter": "workspace:*"`）経由で `@himenon/browser-e2e-coverage-reporter` が正しく動作することを最小構成で検証するためのサンプルプロジェクトです。
+`pnpm` のワークスペースエイリアス（`"@himenon/playwright-coverage-reporter": "workspace:*"`）経由で `@himenon/playwright-coverage-reporter` が正しく動作することを最小構成で検証するためのサンプルプロジェクトです。
 
 ## 検証している機能
 
@@ -19,7 +19,7 @@
 ```bash
 # 依存インストール & TS アダプタビルド
 pnpm install
-pnpm --filter @himenon/browser-e2e-coverage-reporter run build
+pnpm --filter @himenon/playwright-coverage-reporter run build
 
 # ローカル Go バイナリのビルド
 (cd packages/pwcov && go build -o ../../bin/pwcov ./cmd/pwcov)

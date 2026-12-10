@@ -5,7 +5,7 @@ VERSION="${1:-0.1.0}"
 VERSION="${VERSION#v}"
 OUT_BASE="${2:-dist/npm}"
 SCOPE="@himenon"
-BASE_NAME="browser-e2e-coverage-reporter"
+BASE_NAME="playwright-coverage-reporter"
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"

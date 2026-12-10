@@ -1,4 +1,4 @@
-import { expect, test } from '@himenon/browser-e2e-coverage-reporter/test';
+import { expect, test } from '@himenon/playwright-coverage-reporter/test';
 
 test('renders use-cache, dynamic SSR, use-client counter, and use-server action', async ({
   page,

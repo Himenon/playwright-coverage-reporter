@@ -9,33 +9,33 @@ test('withCoverageReporter returns @himenon Playwright reporter tuple', () => {
     outputDir: './coverage',
   };
   const tuple = withCoverageReporter(opts);
-  assert.deepEqual(tuple, ['@himenon/browser-e2e-coverage-reporter', opts]);
+  assert.deepEqual(tuple, ['@himenon/playwright-coverage-reporter', opts]);
 });
 
 test('getPlatformPackageName maps supported os/arch pairs to @himenon packages', () => {
   assert.equal(
     getPlatformPackageName('darwin', 'arm64'),
-    '@himenon/browser-e2e-coverage-reporter-darwin-arm64',
+    '@himenon/playwright-coverage-reporter-darwin-arm64',
   );
   assert.equal(
     getPlatformPackageName('darwin', 'x64'),
-    '@himenon/browser-e2e-coverage-reporter-darwin-x64',
+    '@himenon/playwright-coverage-reporter-darwin-x64',
   );
   assert.equal(
     getPlatformPackageName('linux', 'x64'),
-    '@himenon/browser-e2e-coverage-reporter-linux-x64',
+    '@himenon/playwright-coverage-reporter-linux-x64',
   );
   assert.equal(
     getPlatformPackageName('linux', 'arm64'),
-    '@himenon/browser-e2e-coverage-reporter-linux-arm64',
+    '@himenon/playwright-coverage-reporter-linux-arm64',
   );
   assert.equal(
     getPlatformPackageName('win32', 'x64'),
-    '@himenon/browser-e2e-coverage-reporter-win32-x64',
+    '@himenon/playwright-coverage-reporter-win32-x64',
   );
   assert.equal(
     getPlatformPackageName('win32', 'arm64'),
-    '@himenon/browser-e2e-coverage-reporter-win32-arm64',
+    '@himenon/playwright-coverage-reporter-win32-arm64',
   );
   assert.equal(getPlatformPackageName('freebsd', 'x64'), null);
 });
