@@ -10,10 +10,11 @@
     "build": "pnpm -r run build",
     "build:ui": "pnpm --filter @himenon/report-ui run build",
     "build:go": "pnpm run build:ui && cd packages/pwcov && go build -o ../../bin/pwcov ./cmd/pwcov",
+    "clean": "node scripts/clean.mjs",
     "test:ts": "pnpm -r run test",
     "test:go": "cd packages/pwcov && go test -race -count=1 ./...",
     "test": "pnpm run test:go && pnpm run test:ts",
-    "check": "pnpm run lint && pnpm run fmt:check && pnpm run build && pnpm run test:ts"
+    "check": "pnpm run build && pnpm run lint && pnpm run fmt:check && pnpm run test:ts"
   },
   "devDependencies": {
     "lefthook": "2.3.1",

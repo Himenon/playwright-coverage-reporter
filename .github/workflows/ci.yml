@@ -62,14 +62,14 @@ jobs:
       - name: Install dependencies via pnpm
         run: pnpm install --ignore-scripts
 
+      - name: Build
+        run: pnpm run build
+
       - name: Lint & Typecheck (oxlint --type-aware --type-check)
         run: pnpm run lint
 
       - name: Format check (oxfmt)
         run: pnpm run fmt:check
-
-      - name: Build
-        run: pnpm run build
 
       - name: Run adapter tests
         run: pnpm run test:ts

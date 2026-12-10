@@ -443,7 +443,8 @@ playwright-coverage-reporter/
 │   ├── ci.yml                 # mise + pnpm (oxlint --type-check / oxfmt / build / test)、Go vet/test -race、6 プラットフォームビルド、Next.js E2E カバレッジレポートの GitHub Pages デプロイ
 │   └── release.yml            # main push で release-please PR 自動更新、Merge 時の自動タグ / 手動 v* タグ / workflow_dispatch で @himenon 7 パッケージを pnpm publish + GitHub Release 添付
 ├── scripts/
-│   └── build-npm-packages.sh  # 6 プラットフォーム (darwin/linux/win32 × arm64/x64) Go バイナリ npm パッケージ生成
+│   ├── build-npm-packages.sh  # 6 プラットフォーム (darwin/linux/win32 × arm64/x64) Go バイナリ npm パッケージ生成
+│   └── clean.mjs              # ビルド成果物・カバレッジ出力・Go embed 一時アセット一括削除 (`pnpm run clean`)
 └── packages/
     ├── pwcov/                 # Go コアエンジン (go.mod, ゼロ外部依存・Go 標準ライブラリのみ)
     │   ├── go.mod

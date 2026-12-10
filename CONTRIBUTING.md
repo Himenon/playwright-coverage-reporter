@@ -43,6 +43,9 @@ pnpm run test:go
 # 全テスト (Go + TypeScript)
 pnpm run test
 
+# ビルド成果物・カバレッジ出力を一括削除
+pnpm run clean
+
 # 6 プラットフォーム向け Go バイナリ npm パッケージのクロスビルド検証
 ./scripts/build-npm-packages.sh 0.1.0 dist/npm
 ```
