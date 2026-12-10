@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/merger"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/merger"
 )
 
 // Target represents a single entry from Node.js / Chromium /json inspector discovery.

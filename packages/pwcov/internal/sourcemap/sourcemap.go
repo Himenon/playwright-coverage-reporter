@@ -13,9 +13,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/merger"
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/workspace"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/merger"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/model"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/workspace"
 )
 
 // RawSourceMapSection represents a section in an Indexed Source Map (Source Map v3 §4.1.2),

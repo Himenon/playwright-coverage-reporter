@@ -9,7 +9,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/model"
 )
 
 // WriteIR serializes a CoverageIR into a gzip-compressed (.cov.gz) artifact file.

@@ -424,7 +424,7 @@ pwcov merge \
 ### 10.1 ディレクトリ構成案
 
 ```text
-browser-e2e-coverage-reporter/
+playwright-coverage-reporter/
 ├── SPEC.md
 ├── AGENTS.md
 ├── mise.toml                  # Go / Node.js / pnpm バージョン管理

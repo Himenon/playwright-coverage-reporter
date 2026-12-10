@@ -1,4 +1,4 @@
-# browser-e2e-coverage-reporter
+# playwright-coverage-reporter
 
 Playwright を用いた E2E テスト実行時に、対象アプリケーションの実装カバレッジスコアを高速・正確に計測・可視化するツールです。
 

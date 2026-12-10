@@ -4,7 +4,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/model"
 )
 
 func TestFlattenScriptRangesNestedOverridesOuter(t *testing.T) {

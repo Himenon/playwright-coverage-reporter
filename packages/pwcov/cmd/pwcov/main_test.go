@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/report"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/report"
 )
 
 func TestCLIFinalizeAndMergeEndToEnd(t *testing.T) {

@@ -1,3 +1,3 @@
-module github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov
+module github.com/Himenon/playwright-coverage-reporter/packages/pwcov
 
 go 1.26

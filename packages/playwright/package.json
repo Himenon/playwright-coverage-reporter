@@ -14,15 +14,15 @@
     "ssr",
     "v8-coverage"
   ],
-  "homepage": "https://github.com/Himenon/browser-e2e-coverage-reporter#readme",
+  "homepage": "https://github.com/Himenon/playwright-coverage-reporter#readme",
   "bugs": {
-    "url": "https://github.com/Himenon/browser-e2e-coverage-reporter/issues"
+    "url": "https://github.com/Himenon/playwright-coverage-reporter/issues"
   },
   "license": "MIT",
   "author": "Himenon",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Himenon/browser-e2e-coverage-reporter.git",
+    "url": "https://github.com/Himenon/playwright-coverage-reporter.git",
     "directory": "packages/playwright"
   },
   "bin": {

@@ -54,9 +54,9 @@ for entry in "${TARGETS[@]}"; do
   "author": "Himenon",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Himenon/browser-e2e-coverage-reporter.git"
+    "url": "https://github.com/Himenon/playwright-coverage-reporter.git"
   },
-  "homepage": "https://github.com/Himenon/browser-e2e-coverage-reporter#readme",
+  "homepage": "https://github.com/Himenon/playwright-coverage-reporter#readme",
   "os": ["${NODE_OS}"],
   "cpu": ["${NODE_CPU}"],
   "preferUnplugged": true,

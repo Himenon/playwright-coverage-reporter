@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/merger"
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/merger"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/model"
 )
 
 // StreamRecord is a single JSONL line emitted by the Playwright TypeScript adapter.

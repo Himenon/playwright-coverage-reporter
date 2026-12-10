@@ -1,5 +1,5 @@
 {
-  "name": "browser-e2e-coverage-reporter-monorepo",
+  "name": "playwright-coverage-reporter-monorepo",
   "private": true,
   "scripts": {
     "prepare": "lefthook install || true",

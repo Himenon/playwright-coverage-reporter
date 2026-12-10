@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/merger"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/merger"
 )
 
 func TestIngestNodeV8DirPIDDeduplication(t *testing.T) {

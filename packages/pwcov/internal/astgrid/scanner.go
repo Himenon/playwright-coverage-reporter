@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/model"
-	"github.com/Himenon/browser-e2e-coverage-reporter/packages/pwcov/internal/workspace"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/model"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/workspace"
 )
 
 // ScanOptions configures workspace source scanning for Canonical Source Grid construction.
