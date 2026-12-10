@@ -13,6 +13,7 @@
     "pnpm-lock.yaml",
     "coverage/**",
     ".pwcov/**",
-    "packages/pwcov/internal/report/assets/**"
+    "packages/pwcov/internal/report/assets/**",
+    "CHANGELOG.md"
   ]
 }
