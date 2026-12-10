@@ -51,14 +51,34 @@ pnpm run test
 - 軽量サンプル: [examples/sample-app/README.md](./examples/sample-app/README.md)
 - Next.js 16 サンプル: [examples/nextjs-app/README.md](./examples/nextjs-app/README.md)
 
-## npm リリース手順
+## リリース手順（Trunk-Based + `release-please`）
 
-GitHub リポジトリの Secrets に **`NPM_TOKEN`** を設定した上で、`v*` タグを push すると [.github/workflows/release.yml](./.github/workflows/release.yml) により以下の 7 パッケージが `--access public --provenance` 付きで自動公開されます（GitHub Actions UI からの手動 `workflow_dispatch` + `dry_run` 実行にも対応）。
+本リポジトリは **Trunk-Based Development（`main` 直接コミット）** と **Conventional Commits ベースの `release-please`** を組み合わせてリリースを自動化しています。
 
-- `@himenon/playwright-coverage-reporter`
-- `@himenon/playwright-coverage-reporter-{darwin,linux,win32}-{arm64,x64}`（6 プラットフォーム分の Go バイナリ）
+### 事前設定（初回のみ）
+
+1. GitHub リポジトリの `Settings > Secrets and variables > Actions` に **`NPM_TOKEN`** を設定する（npm Trusted Publishing 設定済みの場合は省略可）。
+2. GitHub リポジトリの `Settings > Actions > General > Workflow permissions` で **「Allow GitHub Actions to create and approve pull requests」** を有効化する。
+
+### 通常リリースフロー
+
+1. 普段の開発では `main` に Conventional Commits（`feat:`, `fix:`, `perf:`, `refactor:`, `docs:` 等）でコミット・push する。
+2. `main` への push ごとに [.github/workflows/release.yml](./.github/workflows/release.yml) の `release-please` ジョブが自動実行され、**Release PR**（`CHANGELOG.md`、`version.txt`、`packages/playwright/package.json` の `version` / `optionalDependencies` を同期更新）を作成・更新する。
+3. リリースしたいタイミングで **Release PR を Merge** すると、以下が自動実行される。
+   - `vX.Y.Z` タグと GitHub Release の作成
+   - Go / TypeScript の検証および 6 プラットフォーム Go バイナリのクロスビルド
+   - 以下の 7 パッケージを `--access public --provenance` 付きで npm へ公開
+     - `@himenon/playwright-coverage-reporter`
+     - `@himenon/playwright-coverage-reporter-{darwin,linux,win32}-{arm64,x64}`
+   - GitHub Release への 6 プラットフォーム Go バイナリおよび `SHA256SUMS.txt` の添付
+
+### プレリリース / 手動タグ・ドライラン
+
+- **プレリリース（`next` dist-tag）**: `-` を含むタグ（例: `v0.2.0-beta.1`）を手動で push すると、npm の `--tag next` かつ GitHub Pre-release として公開されます。
+- **ドライラン検証**: GitHub Actions UI の `Release npm & Go Binaries` から `workflow_dispatch`（`dry_run: true`）を実行して publish 前の事前検証が可能です。
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+# 例: 手動でプレリリースタグを切る場合
+git tag v0.2.0-beta.1
+git push origin v0.2.0-beta.1
 ```

@@ -433,9 +433,12 @@ playwright-coverage-reporter/
 ├── lefthook.yml               # pre-commit で oxlint --fix / oxfmt を並列適用
 ├── .oxlintrc.json             # Oxlint 設定
 ├── .oxfmtrc.json              # Oxfmt 設定
+├── release-please-config.json # release-please 設定 (Conventional Commits -> SemVer / CHANGELOG / package.json 同期)
+├── .release-please-manifest.json # release-please 現在のリリースバージョン管理
+├── version.txt                # release-please (simple) 連動バージョンファイル
 ├── .github/workflows/
 │   ├── ci.yml                 # mise + pnpm (oxlint / oxfmt / tsrs / test)、Go vet/test -race、6 プラットフォームビルド
-│   └── release.yml            # v* タグ / 手動実行で @himenon 7 パッケージを pnpm publish + GitHub Release 作成
+│   └── release.yml            # main push で release-please PR 自動更新、Merge 時の自動タグ / 手動 v* タグ / workflow_dispatch で @himenon 7 パッケージを pnpm publish + GitHub Release 添付
 ├── scripts/
 │   └── build-npm-packages.sh  # 6 プラットフォーム (darwin/linux/win32 × arm64/x64) Go バイナリ npm パッケージ生成
 └── packages/

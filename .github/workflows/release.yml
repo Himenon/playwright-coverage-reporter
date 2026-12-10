@@ -2,6 +2,8 @@ name: Release npm & Go Binaries
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -18,14 +20,43 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
   id-token: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  release:
+  release-please:
+    name: Manage Release PR & Git Tag
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
     name: Build & Publish @himenon/playwright-coverage-reporter
+    needs: [release-please]
+    if: |
+      always() && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+        github.event_name == 'workflow_dispatch'
+      )
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name || github.ref }}
 
       - uses: jdx/mise-action@v5
 
@@ -34,11 +65,25 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VERSION="${{ inputs.version }}"
+          elif [ -n "${{ needs.release-please.outputs.version }}" ]; then
+            VERSION="${{ needs.release-please.outputs.version }}"
           else
             VERSION="${GITHUB_REF_NAME#v}"
           fi
+          VERSION="${VERSION#v}"
+
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+            NPM_TAG="next"
+          else
+            IS_PRERELEASE="false"
+            NPM_TAG="latest"
+          fi
+
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "npm_tag=${NPM_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Verify Go core engine
         working-directory: packages/pwcov
@@ -91,15 +136,16 @@ jobs:
       - name: Publish platform Go binary packages to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TAG: ${{ steps.meta.outputs.npm_tag }}
         run: |
-          PUBLISH_FLAGS="--access public --no-git-checks"
+          PUBLISH_FLAGS="--access public --no-git-checks --tag ${NPM_TAG}"
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             PUBLISH_FLAGS="${PUBLISH_FLAGS} --dry-run"
           else
             PUBLISH_FLAGS="${PUBLISH_FLAGS} --provenance"
           fi
           for dir in dist/npm/*/; do
-            echo "Publishing ${dir}..."
+            echo "Publishing ${dir} (tag: ${NPM_TAG})..."
             pnpm publish "$dir" $PUBLISH_FLAGS
           done
 
@@ -107,15 +153,16 @@ jobs:
         working-directory: packages/playwright
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TAG: ${{ steps.meta.outputs.npm_tag }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            pnpm publish --access public --no-git-checks --dry-run
+            pnpm publish --access public --no-git-checks --tag "${NPM_TAG}" --dry-run
           else
-            pnpm publish --access public --no-git-checks --provenance
+            pnpm publish --access public --no-git-checks --tag "${NPM_TAG}" --provenance
           fi
 
       - name: Prepare GitHub Release assets
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: needs.release-please.outputs.release_created == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
         run: |
           mkdir -p dist/release
           cp dist/npm/darwin-arm64/bin/pwcov     dist/release/pwcov-darwin-arm64
@@ -126,9 +173,17 @@ jobs:
           cp dist/npm/win32-x64/bin/pwcov.exe    dist/release/pwcov-win32-x64.exe
           (cd dist/release && sha256sum pwcov-* > SHA256SUMS.txt)
 
-      - name: Create GitHub Release
+      - name: Upload assets to GitHub Release (release-please)
+        if: needs.release-please.outputs.release_created == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          files: dist/release/*
+
+      - name: Create GitHub Release (manual tag)
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
           files: dist/release/*
