@@ -31,7 +31,7 @@ pnpm run build:go
 ## 開発コマンド
 
 ```bash
-# Lint (oxlint) / Format チェック (oxfmt) / 型チェック (tsrs) / ビルド / TS テストを一括実行
+# Lint & 型チェック (oxlint --type-aware --type-check) / Format チェック (oxfmt) / ビルド / TS テストを一括実行
 pnpm run check
 
 # フォーマット自動適用 (oxfmt)

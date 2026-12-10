@@ -12,6 +12,7 @@
   },
   "devDependencies": {
     "@himenon/playwright-coverage-reporter": "workspace:*",
-    "@playwright/test": "1.65.2"
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11"
   }
 }

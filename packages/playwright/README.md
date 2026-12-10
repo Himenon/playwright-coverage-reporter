@@ -84,9 +84,6 @@ pnpm exec pwcov merge \
 ## Package Development Commands
 
 ```bash
-# Typecheck (tsrs)
-pnpm --filter @himenon/playwright-coverage-reporter run typecheck
-
 # Build (tsc)
 pnpm --filter @himenon/playwright-coverage-reporter run build
 

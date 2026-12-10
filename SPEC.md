@@ -431,7 +431,7 @@ playwright-coverage-reporter/
 ├── SPEC.md
 ├── AGENTS.md
 ├── mise.toml                  # Go / Node.js / pnpm バージョン管理
-├── package.json               # pnpm ワークスペースルート (oxlint / oxfmt / tsrs / lefthook)
+├── package.json               # pnpm ワークスペースルート (oxlint --type-aware --type-check / oxfmt / lefthook)
 ├── pnpm-workspace.yaml        # packages/* 管理 + 3 日間クールダウン (minimumReleaseAge: 4320)
 ├── lefthook.yml               # pre-commit で oxlint --fix / oxfmt を並列適用
 ├── .oxlintrc.json             # Oxlint 設定
@@ -440,7 +440,7 @@ playwright-coverage-reporter/
 ├── .release-please-manifest.json # release-please 現在のリリースバージョン管理
 ├── version.txt                # release-please (simple) 連動バージョンファイル
 ├── .github/workflows/
-│   ├── ci.yml                 # mise + pnpm (oxlint / oxfmt / tsrs / test)、Go vet/test -race、6 プラットフォームビルド、Next.js E2E カバレッジレポートの GitHub Pages デプロイ
+│   ├── ci.yml                 # mise + pnpm (oxlint --type-check / oxfmt / build / test)、Go vet/test -race、6 プラットフォームビルド、Next.js E2E カバレッジレポートの GitHub Pages デプロイ
 │   └── release.yml            # main push で release-please PR 自動更新、Merge 時の自動タグ / 手動 v* タグ / workflow_dispatch で @himenon 7 パッケージを pnpm publish + GitHub Release 添付
 ├── scripts/
 │   └── build-npm-packages.sh  # 6 プラットフォーム (darwin/linux/win32 × arm64/x64) Go バイナリ npm パッケージ生成

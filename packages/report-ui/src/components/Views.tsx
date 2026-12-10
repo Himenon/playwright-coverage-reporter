@@ -60,19 +60,15 @@ interface FilesViewProps {
 
 export function FilesView({ ir, route, onUpdateRoute }: FilesViewProps) {
   const allPaths = Object.keys(ir.files ?? {}).toSorted();
-  const rows = allPaths
-    .filter((p) => {
-      const fc = ir.files?.[p];
-      if (!fc) return false;
-      if (route.ws && fc.workspaceProject !== route.ws) return false;
-      if (route.search && !p.toLowerCase().includes(route.search.toLowerCase())) return false;
-      if (route.untouchedOnly && fileMetrics(fc, route.pw, route.env).untouched === 0) return false;
-      return true;
-    })
-    .map((p) => {
-      const fc = ir.files![p]!;
-      return { path: p, fc, metrics: fileMetrics(fc, route.pw, route.env) };
-    });
+  const rows = allPaths.flatMap((p) => {
+    const fc = ir.files?.[p];
+    if (!fc) return [];
+    if (route.ws && fc.workspaceProject !== route.ws) return [];
+    if (route.search && !p.toLowerCase().includes(route.search.toLowerCase())) return [];
+    const metrics = fileMetrics(fc, route.pw, route.env);
+    if (route.untouchedOnly && metrics.untouched === 0) return [];
+    return [{ path: p, fc, metrics }];
+  });
 
   return (
     <>

@@ -1,5 +1,9 @@
 import type { CoverageReportData } from '../types';
 
+function isCoverageReportData(value: unknown): value is CoverageReportData {
+  return typeof value === 'object' && value !== null && 'ir' in value && value.ir !== undefined;
+}
+
 export async function loadCoverageData(): Promise<CoverageReportData> {
   if (window.PWCOV_DATA?.ir) {
     return window.PWCOV_DATA;
@@ -9,8 +13,8 @@ export async function loadCoverageData(): Promise<CoverageReportData> {
   if (!res.ok) {
     throw new Error(`Failed to load coverage-data.json (HTTP ${res.status})`);
   }
-  const data = (await res.json()) as CoverageReportData;
-  if (!data?.ir) {
+  const data: unknown = await res.json();
+  if (!isCoverageReportData(data)) {
     throw new Error('Invalid coverage-data.json payload: missing "ir" field');
   }
   return data;

@@ -53,7 +53,6 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsrs --noEmit -p tsconfig.json",
     "test": "node --test test/*.test.mjs",
     "release:npm:registry": "pnpm publish --access public --no-git-checks"
   },

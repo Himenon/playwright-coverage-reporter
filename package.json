@@ -3,18 +3,17 @@
   "private": true,
   "scripts": {
     "prepare": "lefthook install || true",
-    "lint": "oxlint",
-    "lint:fix": "oxlint --fix",
+    "lint": "oxlint --type-aware --type-check",
+    "lint:fix": "oxlint --type-aware --type-check --fix",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "typecheck": "pnpm -r run typecheck",
     "build": "pnpm -r run build",
     "build:ui": "pnpm --filter @himenon/report-ui run build",
     "build:go": "pnpm run build:ui && cd packages/pwcov && go build -o ../../bin/pwcov ./cmd/pwcov",
     "test:ts": "pnpm -r run test",
     "test:go": "cd packages/pwcov && go test -race -count=1 ./...",
     "test": "pnpm run test:go && pnpm run test:ts",
-    "check": "pnpm run lint && pnpm run fmt:check && pnpm run typecheck && pnpm run build && pnpm run test:ts"
+    "check": "pnpm run lint && pnpm run fmt:check && pnpm run build && pnpm run test:ts"
   },
   "devDependencies": {
     "lefthook": "2.3.1",

@@ -85,11 +85,10 @@ jobs:
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "npm_tag=${NPM_TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Install, lint, typecheck (tsrs), build & test via pnpm
+      - name: Install, lint & typecheck (oxlint), build & test via pnpm
         run: |
           pnpm install --ignore-scripts
           pnpm run lint
-          pnpm run typecheck
           pnpm run build
           pnpm run test:ts
 

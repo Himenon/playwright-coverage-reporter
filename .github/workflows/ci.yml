@@ -52,7 +52,7 @@ jobs:
           path: bin/pwcov
 
   ts-adapter-test:
-    name: TypeScript Adapter (pnpm, oxlint, oxfmt, tsrs, test)
+    name: TypeScript Packages (pnpm, oxlint --type-check, oxfmt, build, test)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -62,14 +62,11 @@ jobs:
       - name: Install dependencies via pnpm
         run: pnpm install --ignore-scripts
 
-      - name: Lint (oxlint)
+      - name: Lint & Typecheck (oxlint --type-aware --type-check)
         run: pnpm run lint
 
       - name: Format check (oxfmt)
         run: pnpm run fmt:check
-
-      - name: Typecheck (tsrs)
-        run: pnpm run typecheck
 
       - name: Build
         run: pnpm run build

@@ -11,7 +11,7 @@ export const DEFAULT_ROUTE_STATE: RouteState = {
   line: null,
 };
 
-function parseEnv(raw: string | null): RuntimeEnv {
+export function parseEnv(raw: string | null): RuntimeEnv {
   if (raw === 'csr' || raw === 'ssr' || raw === 'all') return raw;
   return 'all';
 }

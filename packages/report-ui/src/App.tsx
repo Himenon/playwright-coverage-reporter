@@ -3,8 +3,8 @@ import { CodeViewer } from './components/CodeViewer';
 import { FilesView, MatrixView, SummaryCards, WorkspaceView } from './components/Views';
 import { loadCoverageData } from './data/loader';
 import { collectWorkspaceIds, summarize } from './lib/metrics';
-import { navigateHash, parseHash, serializeHash } from './router';
-import type { CoverageReportData, ReportTab, RouteState, RuntimeEnv } from './types';
+import { navigateHash, parseEnv, parseHash, serializeHash } from './router';
+import type { CoverageReportData, ReportTab, RouteState } from './types';
 
 export function App() {
   const [data, setData] = useState<CoverageReportData | null>(null);
@@ -121,7 +121,7 @@ export function App() {
           <select
             aria-label="Runtime filter"
             value={route.env}
-            onChange={(e) => updateRoute({ env: e.target.value as RuntimeEnv })}
+            onChange={(e) => updateRoute({ env: parseEnv(e.target.value) })}
           >
             <option value="all">Runtime: All (CSR + SSR)</option>
             <option value="csr">Runtime: CSR Only</option>
