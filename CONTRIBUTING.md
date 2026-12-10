@@ -51,6 +51,8 @@ pnpm run test
 - 軽量サンプル: [examples/sample-app/README.md](./examples/sample-app/README.md)
 - Next.js 16 サンプル: [examples/nextjs-app/README.md](./examples/nextjs-app/README.md)
 
+`main` への push（または CI ワークフローの `workflow_dispatch`）ごとに、[.github/workflows/ci.yml](./.github/workflows/ci.yml) の `nextjs-app-e2e` で生成されたマージ済みカバレッジレポート（`examples/nextjs-app/coverage-merged/`）が GitHub Pages へ自動デプロイされます（初回のみ GitHub リポジトリの `Settings > Pages > Build and deployment > Source` で **GitHub Actions** を選択してください）。
+
 ## リリース手順（Trunk-Based + `release-please`）
 
 本リポジトリは **Trunk-Based Development（`main` 直接コミット）** と **Conventional Commits ベースの `release-please`** を組み合わせてリリースを自動化しています。

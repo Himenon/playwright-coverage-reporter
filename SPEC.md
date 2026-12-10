@@ -437,7 +437,7 @@ playwright-coverage-reporter/
 ├── .release-please-manifest.json # release-please 現在のリリースバージョン管理
 ├── version.txt                # release-please (simple) 連動バージョンファイル
 ├── .github/workflows/
-│   ├── ci.yml                 # mise + pnpm (oxlint / oxfmt / tsrs / test)、Go vet/test -race、6 プラットフォームビルド
+│   ├── ci.yml                 # mise + pnpm (oxlint / oxfmt / tsrs / test)、Go vet/test -race、6 プラットフォームビルド、Next.js E2E カバレッジレポートの GitHub Pages デプロイ
 │   └── release.yml            # main push で release-please PR 自動更新、Merge 時の自動タグ / 手動 v* タグ / workflow_dispatch で @himenon 7 パッケージを pnpm publish + GitHub Release 添付
 ├── scripts/
 │   └── build-npm-packages.sh  # 6 プラットフォーム (darwin/linux/win32 × arm64/x64) Go バイナリ npm パッケージ生成
