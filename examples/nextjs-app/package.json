@@ -13,7 +13,7 @@
     "coverage:merge": "pwcov merge --inputs '.pwcov/shards/*.cov.gz' --root '../..' --include 'examples/nextjs-app/src/**/*.{ts,tsx}' --output-dir './coverage-merged' --reports 'html,markdown,json,lcov,cobertura'"
   },
   "dependencies": {
-    "next": "16.5.0",
+    "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
