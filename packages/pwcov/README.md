@@ -1,52 +1,54 @@
-# pwcov (Go コアエンジン)
+# pwcov (Go Core Engine)
 
-`@himenon/playwright-coverage-reporter` の重い集計・解析処理を担う **Go 製ネイティブコアエンジン** です。外部 Go モジュールへの依存を持たず（Go 標準ライブラリのみ）、`CGO_ENABLED=0` で全 6 プラットフォーム向けの単一静的バイナリを高速に生成できます。
+English | [日本語](./README.ja.md)
 
-## パッケージ構成
+The **native Go core engine** that powers the heavy aggregation and analysis workloads of `@himenon/playwright-coverage-reporter`. It has zero external Go module dependencies (Go standard library only) and cross-compiles cleanly with `CGO_ENABLED=0` into static single binaries for all 6 target platforms.
+
+## Package Structure
 
 ```text
 packages/pwcov/
 ├── go.mod
-├── cmd/pwcov/            # CLI エントリポイント (finalize / merge / version)
+├── cmd/pwcov/            # CLI entrypoint (finalize / merge / version)
 └── internal/
-    ├── model/            # CoverageIR, FileCoverage, ProjectCounts, EnvCount, スコア算出
-    ├── workspace/        # Monorepo パッケージ自動検出 (pnpm-workspace.yaml / package.json)
-    ├── astgrid/          # TS/TSX/JS 並列スキャナ (Lines / Functions / Branches & 0% 未実行ファイル検出)
-    ├── merger/           # V8 ネスト区間分解 & ユニークチャンク事前マージ (O(N_chunks))
-    ├── sourcemap/        # 並列 SourceMap v3 (Indexed Source Map 含む) VLQ デコーダ & パス正規化
-    ├── cdp/              # Pure-Go RFC 6455 WebSocket CDP クライアント (Node --inspect 用)
-    ├── v8ingest/         # CSR JSONL ストリーム取り込み & NODE_V8_COVERAGE (PID 重複排除)
-    ├── shard/            # Gzip 圧縮 Shard IR (.cov.gz) 読み書き & 順序非依存 Shard マージ
-    └── report/           # 静的インタラクティブ HTML / Markdown / JSON / LCOV / Cobertura 生成
+    ├── model/            # CoverageIR, FileCoverage, ProjectCounts, EnvCount, score calculation
+    ├── workspace/        # Monorepo package auto-detection (pnpm-workspace.yaml / package.json)
+    ├── astgrid/          # Parallel TS/TSX/JS scanner (Lines / Functions / Branches & 0% untouched files)
+    ├── merger/           # Nested V8 range flattening & per-chunk pre-merging (O(N_chunks))
+    ├── sourcemap/        # Parallel SourceMap v3 (including Indexed Source Maps) VLQ decoder & path normalizer
+    ├── cdp/              # Pure-Go RFC 6455 WebSocket CDP client (for Node --inspect)
+    ├── v8ingest/         # CSR JSONL stream ingestion & NODE_V8_COVERAGE ingestion (with PID deduplication)
+    ├── shard/            # Gzip-compressed Shard IR (.cov.gz) I/O & order-independent shard merging
+    └── report/           # Interactive static HTML / Markdown / JSON / LCOV / Cobertura generators
 ```
 
-## ビルド・テスト方法
+## Build & Test
 
 ```bash
 cd packages/pwcov
 
-# 静的解析
+# Static analysis
 go vet ./...
 
-# レース検知付きユニット・結合テスト
+# Unit and integration tests with race detector
 go test -race -count=1 -v ./...
 
-# ローカルバイナリのビルド
+# Build local binary
 go build -o ../../bin/pwcov ./cmd/pwcov
 ../../bin/pwcov version
 ```
 
-6 プラットフォーム（`darwin/linux/windows` × `arm64/amd64`）一括クロスコンパイルはリポジトリルートから以下を実行します。
+To cross-compile all 6 platforms (`darwin/linux/windows` × `arm64/amd64`) into npm packages, run from the repository root:
 
 ```bash
 ./scripts/build-npm-packages.sh 0.1.0 dist/npm
 ```
 
-## CLI サブコマンド
+## CLI Subcommands
 
 ### `pwcov finalize`
 
-CSR ストリーム（JSONL）、Node.js `--inspect` CDP、および `NODE_V8_COVERAGE` を取り込み、SourceMap 解決と 0% ファイル走査を行った上で Shard IR（`.cov.gz`）またはレポートを出力します。
+Ingests the CSR JSONL stream, Node.js `--inspect` CDP coverage, and `NODE_V8_COVERAGE` files, resolves SourceMaps, scans for 0% untouched files, and outputs either a Shard IR (`.cov.gz`) or final reports.
 
 ```bash
 pwcov finalize \
@@ -65,7 +67,7 @@ pwcov finalize \
 
 ### `pwcov merge`
 
-各 Shard が出力した `.cov.gz` を順序非依存で高速統合し、各種レポートを生成します（`.next/` 等のビルド成果物ディレクトリは不要）。
+Merges `.cov.gz` files produced by shards in an order-independent manner and generates reports (no build directories like `.next/` required).
 
 ```bash
 pwcov merge \
@@ -80,4 +82,4 @@ pwcov merge \
 
 ### `pwcov version`
 
-バイナリのバージョンを表示します。
+Prints the binary version.

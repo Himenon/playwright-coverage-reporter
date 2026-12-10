@@ -1,66 +1,68 @@
 # examples/nextjs-app
 
-**Next.js 16（App Router + Turbopack + Cache Components + Partial Prefetching）** 環境で `@himenon/playwright-coverage-reporter` を動かすサンプルプロジェクトです。
+English | [日本語](./README.ja.md)
 
-## 検証している Next.js 16 機能とファイル
+A sample project verifying `@himenon/playwright-coverage-reporter` with **Next.js 16 (App Router + Turbopack + Cache Components + Partial Prefetching)**.
 
-| ファイル                                                                             | 検証対象                                                                                                                        |
+## Next.js 16 Features & Files Covered
+
+| File                                                                                 | What It Verifies                                                                                                                |
 | :----------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------ |
 | [next.config.ts](./next.config.ts)                                                   | `cacheComponents: true`, `partialPrefetching: true`, `productionBrowserSourceMaps: true`, `experimental.serverSourceMaps: true` |
-| [src/lib/cached-data.ts](./src/lib/cached-data.ts)                                   | `'use cache'` プラグマ + `cacheLife('minutes')`（Cache Components / ISR 相当）                                                  |
-| [src/components/DynamicRequestBanner.tsx](./src/components/DynamicRequestBanner.tsx) | `<Suspense>` + `headers()` によるリクエストごとの動的 SSR（Partial Prerender）                                                  |
-| [src/components/CounterAndAction.tsx](./src/components/CounterAndAction.tsx)         | `'use client'` コンポーネント（CSR カウンタ + `useActionState`）— Turbopack Indexed Source Map (`sections`) 経由で計測          |
+| [src/lib/cached-data.ts](./src/lib/cached-data.ts)                                   | `'use cache'` directive + `cacheLife('minutes')` (Cache Components / ISR equivalent)                                            |
+| [src/components/DynamicRequestBanner.tsx](./src/components/DynamicRequestBanner.tsx) | Per-request dynamic SSR via `<Suspense>` + `headers()` (Partial Prerender)                                                      |
+| [src/components/CounterAndAction.tsx](./src/components/CounterAndAction.tsx)         | `'use client'` component (CSR counter + `useActionState`) mapped via Turbopack Indexed Source Map (`sections`)                  |
 | [src/app/actions.ts](./src/app/actions.ts)                                           | `'use server'` Server Action                                                                                                    |
 | [src/app/api/ping/route.ts](./src/app/api/ping/route.ts)                             | Route Handler (`GET /api/ping`)                                                                                                 |
-| [src/lib/unused.ts](./src/lib/unused.ts)                                             | 未インポートの 0%（Untouched File）検出確認用                                                                                   |
+| [src/lib/unused.ts](./src/lib/unused.ts)                                             | Unimported 0% (Untouched File) detection                                                                                        |
 
-## 動作確認手順
+## How to Run
 
-リポジトリルートで以下を順番に実行してください。
+Run the following commands in order from the repository root:
 
-### 1. 事前準備（Go バイナリ・TS アダプタ・Next.js 16 ビルド）
+### 1. Prerequisites (Go binary, TS adapter, Next.js 16 build)
 
 ```bash
-# 依存インストール & TS アダプタビルド
+# Install dependencies & build the TS adapter
 pnpm install
 pnpm --filter @himenon/playwright-coverage-reporter run build
 
-# ローカル Go バイナリのビルド
+# Build the local Go binary
 (cd packages/pwcov && go build -o ../../bin/pwcov ./cmd/pwcov)
 
-# Next.js 16 本番ビルド (Turbopack)
+# Production build of Next.js 16 (Turbopack)
 pnpm --filter @himenon/nextjs-app run build
 
-# Playwright Chromium のインストール（初回のみ）
+# Install Playwright Chromium (first time only)
 pnpm --filter @himenon/nextjs-app exec playwright install chromium
 ```
 
-### 2. 単一実行でのカバレッジ計測
+### 2. Single-Run Coverage Collection
 
 ```bash
 PWCOV_BIN="$PWD/bin/pwcov" pnpm --filter @himenon/nextjs-app run test:e2e
 ```
 
-実行後、`examples/nextjs-app/coverage/` に HTML / Markdown / JSON / LCOV / Cobertura レポートが生成されます。
+After execution, HTML / Markdown / JSON / LCOV / Cobertura reports are generated under `examples/nextjs-app/coverage/`.
 
 ```bash
-# Markdown サマリーの確認
+# Inspect Markdown summary
 cat examples/nextjs-app/coverage/coverage-summary.md
 
-# HTML レポートをブラウザで開く (macOS)
+# Open HTML report in browser (macOS)
 open examples/nextjs-app/coverage/index.html
 ```
 
-### 3. Playwright Sharding (2-Shard) と `pwcov merge` の動作確認
+### 3. Playwright Sharding (2-Shard) & `pwcov merge`
 
 ```bash
-# Shard 1/2 と 2/2 を実行 (.pwcov/shards/shard-*-of-2.cov.gz を出力)
+# Run Shard 1/2 and 2/2 (outputs .pwcov/shards/shard-*-of-2.cov.gz)
 PWCOV_BIN="$PWD/bin/pwcov" pnpm --filter @himenon/nextjs-app run test:e2e:shard1
 PWCOV_BIN="$PWD/bin/pwcov" pnpm --filter @himenon/nextjs-app run test:e2e:shard2
 
-# Shard を統合してレポート生成
+# Merge shards and generate reports
 PWCOV_BIN="$PWD/bin/pwcov" pnpm --filter @himenon/nextjs-app run coverage:merge
 
-# 統合結果の確認
+# Inspect merged summary
 cat examples/nextjs-app/coverage-merged/coverage-summary.md
 ```

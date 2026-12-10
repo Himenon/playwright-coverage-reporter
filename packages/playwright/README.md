@@ -1,18 +1,20 @@
 # @himenon/playwright-coverage-reporter
 
-Playwright の E2E テスト実行時に、ブラウザ（CSR）およびサーバー（Next.js SSR / ISR / Server Actions / Route Handlers）のカバレッジを収集・可視化する **TypeScript Playwright アダプタ** です。
+English | [日本語](./README.ja.md)
 
-重い V8 区間マージ・SourceMap デコード・ソース走査・Shard マージ・レポート生成は `optionalDependencies` 経由で自動インストールされる Go 製ネイティブバイナリ（`pwcov`）に委譲するため、大規模プロジェクトでも高速に動作します。
+A lightweight **TypeScript Playwright adapter** for collecting and visualizing both browser (CSR) and server-side (Next.js SSR / ISR / Server Actions / Route Handlers) code coverage during Playwright E2E test runs.
 
-## インストール
+Heavy processing — V8 range merging, SourceMap decoding, source scanning, shard merging, and report generation — is delegated to a native Go binary (`pwcov`) installed automatically via `optionalDependencies`, keeping overhead minimal even in large monorepos.
+
+## Installation
 
 ```bash
 pnpm add -D @himenon/playwright-coverage-reporter
-# または
+# or
 npm install -D @himenon/playwright-coverage-reporter
 ```
 
-実行環境の OS / CPU に一致する以下のバイナリパッケージが自動的にインストールされます（`postinstall` でのネットワークダウンロードは不要です）。
+The platform-specific binary package matching your OS and CPU architecture is installed automatically (no `postinstall` network downloads required):
 
 - `@himenon/playwright-coverage-reporter-darwin-arm64`
 - `@himenon/playwright-coverage-reporter-darwin-x64`
@@ -21,11 +23,11 @@ npm install -D @himenon/playwright-coverage-reporter
 - `@himenon/playwright-coverage-reporter-win32-arm64`
 - `@himenon/playwright-coverage-reporter-win32-x64`
 
-※ ローカルビルド済みバイナリを使いたい場合は環境変数 `PWCOV_BIN=/path/to/pwcov` または Reporter オプション `binaryPath` で上書きできます。
+To use a locally built binary instead, set the `PWCOV_BIN=/path/to/pwcov` environment variable or pass the `binaryPath` reporter option.
 
-## 使い方
+## Usage
 
-### 1. `playwright.config.ts` に Reporter を追加
+### 1. Add the Reporter to `playwright.config.ts`
 
 ```ts
 import { defineConfig, devices } from '@playwright/test';
@@ -54,20 +56,20 @@ export default defineConfig({
 });
 ```
 
-### 2. テストコードで専用 Fixture を import
+### 2. Import the Coverage Fixture in Your Tests
 
 ```ts
 import { expect, test } from '@himenon/playwright-coverage-reporter/test';
 
-test('トップページの表示と操作', async ({ page }) => {
+test('renders and interacts with home page', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading')).toBeVisible();
 });
 ```
 
-### 3. Playwright Sharding のマージ（CI 連携）
+### 3. Merge Shards in CI (Playwright Sharding)
 
-`playwright test --shard=1/4` 〜 `4/4` を実行すると各 Shard が `.pwcov/shards/shard-x-of-4.cov.gz` を出力します。後続ジョブで `pwcov merge` を実行すると全 Shard を統合できます。
+When running `playwright test --shard=1/4` through `4/4`, each shard writes `.pwcov/shards/shard-x-of-4.cov.gz`. Merge all shards in a downstream CI job using `pwcov merge`:
 
 ```bash
 pnpm exec pwcov merge \
@@ -79,15 +81,15 @@ pnpm exec pwcov merge \
   --github-summary
 ```
 
-## パッケージ単体の開発コマンド
+## Package Development Commands
 
 ```bash
-# 型チェック (tsrs)
+# Typecheck (tsrs)
 pnpm --filter @himenon/playwright-coverage-reporter run typecheck
 
-# ビルド (tsc)
+# Build (tsc)
 pnpm --filter @himenon/playwright-coverage-reporter run build
 
-# ユニットテスト
+# Unit tests
 pnpm --filter @himenon/playwright-coverage-reporter run test
 ```
