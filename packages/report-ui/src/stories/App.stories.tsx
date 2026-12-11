@@ -19,7 +19,16 @@ type Story = StoryObj<typeof App>;
 export const DefaultExplorer: Story = {
   decorators: [
     (Story) => {
-      window.history.replaceState(null, '', '#/files');
+      window.history.replaceState(null, '', '#/');
+      return <Story />;
+    },
+  ],
+};
+
+export const DirectoryScoped: Story = {
+  decorators: [
+    (Story) => {
+      window.history.replaceState(null, '', '#/dir/apps/web/src');
       return <Story />;
     },
   ],

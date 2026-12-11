@@ -14,7 +14,6 @@ const MAX_RESULTS = 100;
 
 interface Candidate {
   path: string;
-  workspaceProject: string;
   linePct: number;
   lCov: number;
   lTot: number;
@@ -73,19 +72,17 @@ export function QuickOpenModal({ open, ir, route, onSelectFile, onClose }: Quick
       .flatMap((filePath) => {
         const fc = files[filePath];
         if (!fc) return [];
-        if (route.ws && fc.workspaceProject !== route.ws) return [];
         const m = fileMetrics(fc, route.pw, route.env);
         return [
           {
             path: filePath,
-            workspaceProject: fc.workspaceProject || 'root',
             linePct: pct(m.lCov, m.lTot),
             lCov: m.lCov,
             lTot: m.lTot,
           },
         ];
       });
-  }, [ir, route.ws, route.pw, route.env]);
+  }, [ir, route.pw, route.env]);
 
   const terms = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query]);
 
@@ -198,7 +195,6 @@ export function QuickOpenModal({ open, ir, route, onSelectFile, onClose }: Quick
                 >
                   <span className="quick-open-path">{highlightMatch(item.path, terms)}</span>
                   <span className="quick-open-meta">
-                    <span className="pill">{item.workspaceProject}</span>
                     <span className={`quick-open-score ${t}`}>
                       {item.linePct.toFixed(1)}% ({item.lCov}/{item.lTot})
                     </span>

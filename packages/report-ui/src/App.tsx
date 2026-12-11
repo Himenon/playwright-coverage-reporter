@@ -2,11 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { CodeViewer } from './components/CodeViewer';
 import { FileTree } from './components/FileTree';
 import { QuickOpenModal } from './components/QuickOpenModal';
-import { FilesView, MatrixView, SummaryCards, WorkspaceView } from './components/Views';
+import { Breadcrumb, FilesView, SummaryCards } from './components/Views';
 import { loadCoverageData } from './data/loader';
-import { collectWorkspaceIds, summarize } from './lib/metrics';
+import { summarizeDir } from './lib/metrics';
 import { navigateHash, parseEnv, parseHash, serializeHash } from './router';
-import type { CoverageReportData, ReportTab, RouteState } from './types';
+import type { CoverageReportData, RouteState } from './types';
 
 export function App() {
   const [data, setData] = useState<CoverageReportData | null>(null);
@@ -63,7 +63,7 @@ export function App() {
 
   if (error) {
     return (
-      <main>
+      <main className="main-pane">
         <div className="status-box error">
           <strong>Failed to load coverage data</strong>
           <p>{error}</p>
@@ -74,7 +74,7 @@ export function App() {
 
   if (!data) {
     return (
-      <main>
+      <main className="main-pane">
         <div className="status-box">Loading coverage report...</div>
       </main>
     );
@@ -82,21 +82,15 @@ export function App() {
 
   const { ir } = data;
   const sources = data.sources ?? {};
-  const wsIds = collectWorkspaceIds(ir);
   const pwProjects = ir.playwrightProjects ?? [];
-  const overallSummary = summarize(ir, route.ws, route.pw, route.env);
+  const scopeDir = route.selectedFile ? '' : route.selectedDir;
+  const scopeSummary = summarizeDir(ir, scopeDir, route.pw, route.env);
   const selectedCoverage = route.selectedFile ? ir.files?.[route.selectedFile] : undefined;
-
-  const tabs: { id: ReportTab; label: string }[] = [
-    { id: 'files', label: 'Files' },
-    { id: 'workspace', label: 'Workspace Projects' },
-    { id: 'matrix', label: 'Playwright Projects Matrix' },
-  ];
 
   const homeHref = serializeHash({
     ...route,
-    tab: 'files',
     selectedFile: null,
+    selectedDir: '',
     line: null,
   });
 
@@ -119,31 +113,20 @@ export function App() {
         </div>
 
         <div className="filters">
-          <select
-            aria-label="Workspace filter"
-            value={route.ws}
-            onChange={(e) => updateRoute({ ws: e.target.value })}
-          >
-            <option value="">All Workspace Projects</option>
-            {wsIds.map((ws) => (
-              <option key={ws} value={ws}>
-                Workspace: {ws}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Playwright project filter"
-            value={route.pw}
-            onChange={(e) => updateRoute({ pw: e.target.value })}
-          >
-            <option value="">All Playwright Projects</option>
-            {pwProjects.map((pp) => (
-              <option key={pp} value={pp}>
-                Playwright: {pp}
-              </option>
-            ))}
-          </select>
+          {pwProjects.length > 1 && (
+            <select
+              aria-label="Playwright project filter"
+              value={route.pw}
+              onChange={(e) => updateRoute({ pw: e.target.value })}
+            >
+              <option value="">All Playwright Projects</option>
+              {pwProjects.map((pp) => (
+                <option key={pp} value={pp}>
+                  Playwright: {pp}
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             aria-label="Runtime filter"
@@ -166,50 +149,30 @@ export function App() {
         />
 
         <main className="main-pane">
-          <SummaryCards summary={overallSummary} />
+          <Breadcrumb route={route} />
 
-          <nav className="tabs" aria-label="Report views">
-            {tabs.map((t) => {
-              const active = !route.selectedFile && route.tab === t.id;
-              const href = serializeHash({
-                ...route,
-                tab: t.id,
-                selectedFile: null,
-                line: null,
-              });
-              return (
-                <a key={t.id} className={`tab${active ? ' active' : ''}`} href={href}>
-                  {t.label}
-                </a>
-              );
-            })}
-          </nav>
-
-          <section>
-            {route.selectedFile ? (
-              selectedCoverage ? (
-                <CodeViewer
-                  filePath={route.selectedFile}
-                  fileCoverage={selectedCoverage}
-                  sourceCode={sources[route.selectedFile] ?? ''}
-                  route={route}
-                />
-              ) : (
-                <div className="status-box error">
-                  <p>File not found in report: {route.selectedFile}</p>
-                  <a className="btn" href={homeHref}>
-                    ← Back to list
-                  </a>
-                </div>
-              )
-            ) : route.tab === 'files' ? (
-              <FilesView ir={ir} route={route} onUpdateRoute={updateRoute} />
-            ) : route.tab === 'workspace' ? (
-              <WorkspaceView ir={ir} route={route} />
+          {route.selectedFile ? (
+            selectedCoverage ? (
+              <CodeViewer
+                filePath={route.selectedFile}
+                fileCoverage={selectedCoverage}
+                sourceCode={sources[route.selectedFile] ?? ''}
+                route={route}
+              />
             ) : (
-              <MatrixView ir={ir} route={route} />
-            )}
-          </section>
+              <div className="status-box error">
+                <p>File not found in report: {route.selectedFile}</p>
+                <a className="btn" href={homeHref}>
+                  ← Back to All Files
+                </a>
+              </div>
+            )
+          ) : (
+            <>
+              <SummaryCards summary={scopeSummary} />
+              <FilesView ir={ir} route={route} />
+            </>
+          )}
         </main>
       </div>
 
@@ -217,7 +180,14 @@ export function App() {
         open={quickOpen}
         ir={ir}
         route={route}
-        onSelectFile={(filePath) => updateRoute({ selectedFile: filePath, line: null })}
+        onSelectFile={(filePath) => {
+          const lastSlash = filePath.lastIndexOf('/');
+          updateRoute({
+            selectedFile: filePath,
+            selectedDir: lastSlash >= 0 ? filePath.slice(0, lastSlash) : '',
+            line: null,
+          });
+        }}
         onClose={() => setQuickOpen(false)}
       />
     </div>

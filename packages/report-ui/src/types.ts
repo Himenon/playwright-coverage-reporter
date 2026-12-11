@@ -53,17 +53,26 @@ export interface CoverageReportData {
   sources?: Record<string, string>;
 }
 
-export type ReportTab = 'files' | 'workspace' | 'matrix';
 export type RuntimeEnv = 'all' | 'csr' | 'ssr';
+export type CoverageFilter = 'all' | 'untouched' | 'low' | 'below80';
+export type TreeSort = 'name' | 'coverage-asc';
 
 export interface RouteState {
-  tab: ReportTab;
+  /** Currently open file path, or null when viewing a directory/root */
   selectedFile: string | null;
-  ws: string;
+  /** Currently focused directory path ('' means repository root) */
+  selectedDir: string;
+  /** Active Playwright project filter ('' means all) */
   pw: string;
+  /** Active runtime environment filter */
   env: RuntimeEnv;
+  /** File tree / list search query */
   search: string;
-  untouchedOnly: boolean;
+  /** Coverage band filter */
+  covFilter: CoverageFilter;
+  /** Tree / list sort mode */
+  sort: TreeSort;
+  /** Highlighted 1-based line number in CodeViewer */
   line: number | null;
 }
 

@@ -1,13 +1,13 @@
-import type { ReportTab, RouteState, RuntimeEnv } from './types';
+import type { CoverageFilter, RouteState, RuntimeEnv, TreeSort } from './types';
 
 export const DEFAULT_ROUTE_STATE: RouteState = {
-  tab: 'files',
   selectedFile: null,
-  ws: '',
+  selectedDir: '',
   pw: '',
   env: 'all',
   search: '',
-  untouchedOnly: false,
+  covFilter: 'all',
+  sort: 'name',
   line: null,
 };
 
@@ -16,23 +16,28 @@ export function parseEnv(raw: string | null): RuntimeEnv {
   return 'all';
 }
 
-function parseTab(segment: string): ReportTab {
-  if (segment === 'workspace' || segment === 'matrix' || segment === 'files') {
-    return segment;
-  }
-  return 'files';
+export function parseCoverageFilter(raw: string | null): CoverageFilter {
+  if (raw === 'untouched' || raw === 'low' || raw === 'below80' || raw === 'all') return raw;
+  return 'all';
 }
 
-function encodeFilePath(filePath: string): string {
-  return filePath
+export function parseTreeSort(raw: string | null): TreeSort {
+  if (raw === 'coverage-asc' || raw === 'name') return raw;
+  return 'name';
+}
+
+function encodePathSegments(targetPath: string): string {
+  return targetPath
     .split('/')
+    .filter(Boolean)
     .map((seg) => encodeURIComponent(seg))
     .join('/');
 }
 
-function decodeFilePath(raw: string): string {
+function decodePathSegments(raw: string): string {
   return raw
     .split('/')
+    .filter(Boolean)
     .map((seg) => {
       try {
         return decodeURIComponent(seg);
@@ -49,62 +54,79 @@ export function parseHash(hash: string): RouteState {
   const normalizedPath = rawPath.replace(/^\/+/, '');
   const params = new URLSearchParams(rawQuery);
 
-  const ws = params.get('ws') ?? '';
   const pw = params.get('pw') ?? '';
   const env = parseEnv(params.get('env'));
   const search = params.get('q') ?? '';
-  const untouchedOnly = params.get('untouched') === '1';
+  const covFilter = parseCoverageFilter(
+    params.get('cov') ?? (params.get('untouched') === '1' ? 'untouched' : null),
+  );
+  const sort = parseTreeSort(params.get('sort'));
 
   const rawLine = params.get('line');
   const parsedLine = rawLine ? Number.parseInt(rawLine, 10) : Number.NaN;
   const line = Number.isInteger(parsedLine) && parsedLine > 0 ? parsedLine : null;
 
   if (normalizedPath.startsWith('file/')) {
-    const filePart = normalizedPath.slice('file/'.length);
+    const filePart = decodePathSegments(normalizedPath.slice('file/'.length));
     if (filePart.length > 0) {
+      const lastSlash = filePart.lastIndexOf('/');
       return {
-        tab: 'files',
-        selectedFile: decodeFilePath(filePart),
-        ws,
+        selectedFile: filePart,
+        selectedDir: lastSlash >= 0 ? filePart.slice(0, lastSlash) : '',
         pw,
         env,
         search,
-        untouchedOnly,
+        covFilter,
+        sort,
         line,
       };
     }
   }
 
+  if (normalizedPath.startsWith('dir/')) {
+    const dirPart = decodePathSegments(normalizedPath.slice('dir/'.length));
+    return {
+      selectedFile: null,
+      selectedDir: dirPart,
+      pw,
+      env,
+      search,
+      covFilter,
+      sort,
+      line: null,
+    };
+  }
+
   return {
-    tab: parseTab(normalizedPath),
     selectedFile: null,
-    ws,
+    selectedDir: '',
     pw,
     env,
     search,
-    untouchedOnly,
+    covFilter,
+    sort,
     line: null,
   };
 }
 
 export function serializeHash(state: RouteState): string {
   const params = new URLSearchParams();
-  if (state.ws) params.set('ws', state.ws);
   if (state.pw) params.set('pw', state.pw);
   if (state.env !== 'all') params.set('env', state.env);
+  if (state.search) params.set('q', state.search);
+  if (state.covFilter !== 'all') params.set('cov', state.covFilter);
+  if (state.sort !== 'name') params.set('sort', state.sort);
 
   let routePath: string;
   if (state.selectedFile) {
-    routePath = `/file/${encodeFilePath(state.selectedFile)}`;
+    routePath = `/file/${encodePathSegments(state.selectedFile)}`;
     if (state.line !== null && state.line > 0) {
       params.set('line', String(state.line));
     }
+  } else if (state.selectedDir) {
+    routePath = `/dir/${encodePathSegments(state.selectedDir)}`;
   } else {
-    routePath = `/${state.tab}`;
-    if (state.tab === 'files') {
-      if (state.search) params.set('q', state.search);
-      if (state.untouchedOnly) params.set('untouched', '1');
-    }
+    routePath = '/';
   }
 
   const qs = params.toString();

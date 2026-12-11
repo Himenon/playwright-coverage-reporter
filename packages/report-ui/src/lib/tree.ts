@@ -1,5 +1,5 @@
-import { fileMetrics, type MetricSummary } from './metrics';
-import type { CoverageIR, RuntimeEnv } from '../types';
+import { fileMetrics, matchesCoverageFilter, pct, type MetricSummary } from './metrics';
+import type { CoverageFilter, CoverageIR, RuntimeEnv, TreeSort } from '../types';
 
 export interface FileTreeNode {
   /** Full relative path (for directories, joined POSIX path without trailing slash) */
@@ -8,7 +8,6 @@ export interface FileTreeNode {
   name: string;
   kind: 'dir' | 'file';
   metrics: MetricSummary;
-  workspaceProject?: string;
   children: FileTreeNode[];
 }
 
@@ -43,12 +42,20 @@ interface RawDir {
   files: FileTreeNode[];
 }
 
-function toSortedTree(dir: RawDir): FileTreeNode {
-  const childDirs = Array.from(dir.dirs.values())
-    .toSorted((a, b) => a.name.localeCompare(b.name))
-    .map((child) => toSortedTree(child));
+function compareNodes(a: FileTreeNode, b: FileTreeNode, sort: TreeSort): number {
+  if (sort === 'coverage-asc') {
+    const diff = pct(a.metrics.lCov, a.metrics.lTot) - pct(b.metrics.lCov, b.metrics.lTot);
+    if (Math.abs(diff) > 0.001) return diff;
+  }
+  return a.name.localeCompare(b.name);
+}
 
-  const childFiles = dir.files.toSorted((a, b) => a.name.localeCompare(b.name));
+function toSortedTree(dir: RawDir, sort: TreeSort): FileTreeNode {
+  const childDirs = Array.from(dir.dirs.values())
+    .map((child) => toSortedTree(child, sort))
+    .toSorted((a, b) => compareNodes(a, b, sort));
+
+  const childFiles = dir.files.toSorted((a, b) => compareNodes(a, b, sort));
   const children = [...childDirs, ...childFiles];
 
   const metrics = emptySummary();
@@ -78,27 +85,28 @@ function toSortedTree(dir: RawDir): FileTreeNode {
 }
 
 export interface BuildTreeOptions {
-  ws: string;
   pw: string;
   env: RuntimeEnv;
   search?: string;
-  untouchedOnly?: boolean;
+  covFilter?: CoverageFilter;
+  sort?: TreeSort;
 }
 
 /**
  * Builds a VS Code-style directory tree with aggregated coverage metrics at every folder
- * and file node, respecting the active Workspace / Playwright / Runtime / Untouched filters.
+ * and file node, respecting the active Playwright / Runtime / Coverage / Search / Sort filters.
  */
 export function buildFileTree(ir: CoverageIR, opts: BuildTreeOptions): FileTreeNode[] {
   const root: RawDir = { name: '', path: '', dirs: new Map(), files: [] };
   const files = ir.files ?? {};
   const query = (opts.search ?? '').trim().toLowerCase();
   const terms = query ? query.split(/\s+/).filter(Boolean) : [];
+  const covFilter = opts.covFilter ?? 'all';
+  const sort = opts.sort ?? 'name';
 
   for (const filePath of Object.keys(files).toSorted()) {
     const fc = files[filePath];
     if (!fc) continue;
-    if (opts.ws && fc.workspaceProject !== opts.ws) continue;
 
     if (terms.length > 0) {
       const lowerPath = filePath.toLowerCase();
@@ -106,7 +114,7 @@ export function buildFileTree(ir: CoverageIR, opts: BuildTreeOptions): FileTreeN
     }
 
     const metrics = fileMetrics(fc, opts.pw, opts.env);
-    if (opts.untouchedOnly && metrics.untouched === 0) continue;
+    if (!matchesCoverageFilter(metrics, covFilter)) continue;
 
     const segments = filePath.split('/');
     let cursor = root;
@@ -128,12 +136,11 @@ export function buildFileTree(ir: CoverageIR, opts: BuildTreeOptions): FileTreeN
       name: fileName,
       kind: 'file',
       metrics,
-      workspaceProject: fc.workspaceProject,
       children: [],
     });
   }
 
-  return toSortedTree(root).children;
+  return toSortedTree(root, sort).children;
 }
 
 /**
@@ -154,13 +161,14 @@ export function collectAllDirPaths(nodes: FileTreeNode[]): string[] {
 }
 
 /**
- * Returns the list of ancestor directory node paths containing `targetFilePath`.
+ * Returns the list of ancestor directory node paths containing `targetPath` (file or dir).
  */
-export function findAncestorDirPaths(nodes: FileTreeNode[], targetFilePath: string): string[] {
+export function findAncestorDirPaths(nodes: FileTreeNode[], targetPath: string): string[] {
+  if (!targetPath) return [];
   const out: string[] = [];
   const dfs = (list: FileTreeNode[]): boolean => {
     for (const n of list) {
-      if (n.kind === 'file' && n.path === targetFilePath) {
+      if (n.path === targetPath) {
         return true;
       }
       if (n.kind === 'dir') {

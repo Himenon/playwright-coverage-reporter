@@ -1,4 +1,4 @@
-import type { CoverageIR, FileCoverage, ProjectCounts, RuntimeEnv } from '../types';
+import type { CoverageFilter, CoverageIR, FileCoverage, ProjectCounts, RuntimeEnv } from '../types';
 
 export interface MetricSummary {
   lCov: number;
@@ -89,7 +89,36 @@ export function fileMetrics(fc: FileCoverage, pw: string, env: RuntimeEnv): Metr
   };
 }
 
-export function summarize(ir: CoverageIR, ws: string, pw: string, env: RuntimeEnv): MetricSummary {
+export function pct(covered: number, total: number): number {
+  return total === 0 ? 100 : (covered / total) * 100;
+}
+
+export function tier(percent: number): 'high' | 'med' | 'low' {
+  if (percent >= 80) return 'high';
+  if (percent >= 50) return 'med';
+  return 'low';
+}
+
+export function matchesCoverageFilter(m: MetricSummary, filter: CoverageFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'untouched') return m.untouched > 0;
+  const linePct = pct(m.lCov, m.lTot);
+  if (filter === 'low') return linePct < 50;
+  if (filter === 'below80') return linePct < 80;
+  return true;
+}
+
+export function isPathInDir(filePath: string, dirPrefix: string): boolean {
+  if (!dirPrefix) return true;
+  return filePath === dirPrefix || filePath.startsWith(`${dirPrefix}/`);
+}
+
+export function summarizeDir(
+  ir: CoverageIR,
+  dirPrefix: string,
+  pw: string,
+  env: RuntimeEnv,
+): MetricSummary {
   const acc: MetricSummary = {
     lCov: 0,
     lTot: 0,
@@ -102,9 +131,9 @@ export function summarize(ir: CoverageIR, ws: string, pw: string, env: RuntimeEn
   };
   const files = ir.files ?? {};
   for (const p of Object.keys(files)) {
+    if (!isPathInDir(p, dirPrefix)) continue;
     const fc = files[p];
     if (!fc) continue;
-    if (ws && fc.workspaceProject !== ws) continue;
     const m = fileMetrics(fc, pw, env);
     acc.lCov += m.lCov;
     acc.lTot += m.lTot;
@@ -116,25 +145,4 @@ export function summarize(ir: CoverageIR, ws: string, pw: string, env: RuntimeEn
     acc.untouched += m.untouched;
   }
   return acc;
-}
-
-export function pct(covered: number, total: number): number {
-  return total === 0 ? 100 : (covered / total) * 100;
-}
-
-export function tier(percent: number): 'high' | 'med' | 'low' {
-  if (percent >= 80) return 'high';
-  if (percent >= 50) return 'med';
-  return 'low';
-}
-
-export function collectWorkspaceIds(ir: CoverageIR): string[] {
-  const seen = new Set<string>();
-  for (const wp of ir.workspaceProjects ?? []) {
-    seen.add(wp.id);
-  }
-  for (const fc of Object.values(ir.files ?? {})) {
-    if (fc.workspaceProject) seen.add(fc.workspaceProject);
-  }
-  return Array.from(seen).toSorted();
 }

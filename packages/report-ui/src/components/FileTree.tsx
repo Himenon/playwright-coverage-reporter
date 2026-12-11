@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { pct, tier } from '../lib/metrics';
+import { pct, summarizeDir, tier } from '../lib/metrics';
 import {
   buildFileTree,
   collectAllDirPaths,
@@ -7,7 +7,7 @@ import {
   type FileTreeNode,
 } from '../lib/tree';
 import { serializeHash } from '../router';
-import type { CoverageIR, RouteState } from '../types';
+import type { CoverageFilter, CoverageIR, RouteState } from '../types';
 
 interface FileTreeProps {
   ir: CoverageIR;
@@ -16,20 +16,31 @@ interface FileTreeProps {
   onOpenQuickSearch: () => void;
 }
 
+const COV_FILTER_PILLS: Array<{ id: CoverageFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'untouched', label: '0%' },
+  { id: 'low', label: '<50%' },
+  { id: 'below80', label: '<80%' },
+];
+
 export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTreeProps) {
   const tree = useMemo(
     () =>
       buildFileTree(ir, {
-        ws: route.ws,
         pw: route.pw,
         env: route.env,
         search: route.search,
-        untouchedOnly: route.untouchedOnly,
+        covFilter: route.covFilter,
+        sort: route.sort,
       }),
-    [ir, route.ws, route.pw, route.env, route.search, route.untouchedOnly],
+    [ir, route.pw, route.env, route.search, route.covFilter, route.sort],
   );
 
-  // Default: expand top-level directories plus any ancestors of the currently selected file.
+  const rootSummary = useMemo(
+    () => summarizeDir(ir, '', route.pw, route.env),
+    [ir, route.pw, route.env],
+  );
+
   const [expanded, setExpanded] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     for (const node of tree) {
@@ -37,8 +48,9 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
         initial.add(node.path);
       }
     }
-    if (route.selectedFile) {
-      for (const ancestor of findAncestorDirPaths(tree, route.selectedFile)) {
+    const target = route.selectedFile ?? route.selectedDir;
+    if (target) {
+      for (const ancestor of findAncestorDirPaths(tree, target)) {
         initial.add(ancestor);
       }
     }
@@ -47,11 +59,10 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
 
   const activeNodeRef = useRef<HTMLAnchorElement | null>(null);
 
-  // Whenever selectedFile changes (e.g. via Cmd+P, URL reload, or clicking a row),
-  // automatically expand all ancestor directories and scroll the active tree node into view.
   useEffect(() => {
-    if (!route.selectedFile) return;
-    const ancestors = findAncestorDirPaths(tree, route.selectedFile);
+    const target = route.selectedFile ?? route.selectedDir;
+    if (!target) return;
+    const ancestors = findAncestorDirPaths(tree, target);
     if (ancestors.length > 0) {
       setExpanded((prev) => {
         let changed = false;
@@ -65,16 +76,15 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
         return changed ? next : prev;
       });
     }
-  }, [tree, route.selectedFile]);
+  }, [tree, route.selectedFile, route.selectedDir]);
 
   useEffect(() => {
-    if (route.selectedFile && activeNodeRef.current) {
+    if ((route.selectedFile || route.selectedDir) && activeNodeRef.current) {
       activeNodeRef.current.scrollIntoView({ block: 'nearest' });
     }
-  }, [route.selectedFile, expanded]);
+  }, [route.selectedFile, route.selectedDir, expanded]);
 
-  // When search query is active, auto-expand matching directories so results are immediately visible.
-  const forceExpandAll = route.search.trim().length > 0;
+  const forceExpandAll = route.search.trim().length > 0 || route.covFilter !== 'all';
 
   const toggleDir = (dirPath: string) => {
     setExpanded((prev) => {
@@ -96,6 +106,15 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
     setExpanded(new Set());
   };
 
+  const rootLinePct = pct(rootSummary.lCov, rootSummary.lTot);
+  const rootActive = !route.selectedFile && route.selectedDir === '';
+  const rootHref = serializeHash({
+    ...route,
+    selectedFile: null,
+    selectedDir: '',
+    line: null,
+  });
+
   const renderNodes = (nodes: FileTreeNode[], depth: number) =>
     nodes.map((node) => {
       const linePct = pct(node.metrics.lCov, node.metrics.lTot);
@@ -104,21 +123,42 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
 
       if (node.kind === 'dir') {
         const isOpen = forceExpandAll || expanded.has(node.path);
+        const isActiveDir = !route.selectedFile && route.selectedDir === node.path;
+        const dirHref = serializeHash({
+          ...route,
+          selectedFile: null,
+          selectedDir: node.path,
+          line: null,
+        });
+
         return (
           <div key={`dir:${node.path}`} className="tree-branch">
-            <button
-              type="button"
-              className={`tree-row tree-dir${isOpen ? ' open' : ''}`}
+            <div
+              className={`tree-row tree-dir${isOpen ? ' open' : ''}${isActiveDir ? ' active' : ''}`}
               style={{ paddingLeft }}
-              onClick={() => toggleDir(node.path)}
-              title={`${node.path} — Lines: ${linePct.toFixed(1)}% (${node.metrics.lCov}/${node.metrics.lTot}), Files: ${node.metrics.files}`}
             >
-              <span className="tree-chevron" aria-hidden="true">
+              <button
+                type="button"
+                className="tree-chevron-btn"
+                aria-label={isOpen ? `Collapse ${node.name}` : `Expand ${node.name}`}
+                onClick={() => toggleDir(node.path)}
+              >
                 {isOpen ? '▾' : '▸'}
-              </span>
-              <span className="tree-name">{node.name}</span>
-              <span className={`tree-score ${t}`}>{linePct.toFixed(0)}%</span>
-            </button>
+              </button>
+              <a
+                ref={isActiveDir ? activeNodeRef : undefined}
+                className="tree-node-link"
+                href={dirHref}
+                aria-current={isActiveDir ? 'location' : undefined}
+                onClick={() => {
+                  if (!isOpen) toggleDir(node.path);
+                }}
+                title={`${node.path} — Lines: ${linePct.toFixed(1)}% (${node.metrics.lCov}/${node.metrics.lTot}), Files: ${node.metrics.files}`}
+              >
+                <span className="tree-name">{node.name}</span>
+                <span className={`tree-score ${t}`}>{linePct.toFixed(0)}%</span>
+              </a>
+            </div>
             {isOpen && <div className="tree-children">{renderNodes(node.children, depth + 1)}</div>}
           </div>
         );
@@ -136,7 +176,7 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
           key={`file:${node.path}`}
           ref={isActive ? activeNodeRef : undefined}
           className={`tree-row tree-file${isActive ? ' active' : ''}`}
-          style={{ paddingLeft: paddingLeft + 14 }}
+          style={{ paddingLeft: paddingLeft + 18 }}
           href={href}
           aria-current={isActive ? 'page' : undefined}
           title={`${node.path} — Lines: ${linePct.toFixed(1)}% (${node.metrics.lCov}/${node.metrics.lTot})`}
@@ -160,6 +200,22 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
           >
             ⌘P
           </button>
+          <button
+            type="button"
+            className={`icon-btn${route.sort === 'coverage-asc' ? ' active' : ''}`}
+            onClick={() =>
+              onUpdateRoute({
+                sort: route.sort === 'name' ? 'coverage-asc' : 'name',
+              })
+            }
+            title={
+              route.sort === 'name'
+                ? 'Sort by lowest coverage first'
+                : 'Sort alphabetically by name'
+            }
+          >
+            {route.sort === 'name' ? 'A-Z' : '%↑'}
+          </button>
           <button type="button" className="icon-btn" onClick={expandAll} title="Expand all folders">
             +
           </button>
@@ -178,21 +234,34 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
         <input
           type="search"
           className="sidebar-search"
-          placeholder="Filter tree..."
+          placeholder="Filter files (space-separated)..."
           value={route.search}
           onChange={(e) => onUpdateRoute({ search: e.target.value }, { replace: true })}
         />
-        <label className="sidebar-checkbox">
-          <input
-            type="checkbox"
-            checked={route.untouchedOnly}
-            onChange={(e) => onUpdateRoute({ untouchedOnly: e.target.checked })}
-          />
-          <span>Untouched (0%) only</span>
-        </label>
+        <div className="filter-pills" role="group" aria-label="Coverage filter">
+          {COV_FILTER_PILLS.map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              className={`filter-pill${route.covFilter === pill.id ? ' active' : ''}`}
+              onClick={() => onUpdateRoute({ covFilter: pill.id })}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="tree-scroll" role="tree">
+        <a
+          className={`tree-row tree-root${rootActive ? ' active' : ''}`}
+          href={rootHref}
+          aria-current={rootActive ? 'location' : undefined}
+        >
+          <span className="tree-name">All Files ({rootSummary.files})</span>
+          <span className={`tree-score ${tier(rootLinePct)}`}>{rootLinePct.toFixed(0)}%</span>
+        </a>
+
         {tree.length === 0 ? (
           <div className="tree-empty">No matching files.</div>
         ) : (

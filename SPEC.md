@@ -314,22 +314,19 @@ $$
 ローカル（`file://`）でも GitHub Pages 等の静的ホスティングでもそのまま開ける高速静的 SPA（Vite + React + TypeScript で IIFE バンドル＋`crossorigin` 除去済みの `index.html` として事前ビルドし、Go バイナリへ `//go:embed` で同梱。UI 事前確認用の Storybook v11 も `packages/report-ui` に同梱）を出力する。レポートデータは `coverage-data.json`（HTTP `fetch` 用）および `coverage-data.js`（`file://` フォールバック用）として分離出力する。
 
 0. **URL 同期（Hash ルーティング）**:
-   - タブ（`#/files`, `#/workspace`, `#/matrix`）、ファイル詳細（`#/file/<path>`）、フィルタ（`ws`, `pw`, `env`, `q`, `untouched`）、および選択行（`line=<N>`）をすべて URL ハッシュ＆クエリパラメータに双方向同期し、ページリロード・ブラウザ戻る/進む・URL 共有で完全に状態を復元できる。
+   - ルート（`#/`）、ディレクトリフォーカス（`#/dir/<path>`）、ファイル詳細（`#/file/<path>`）、フィルタ（`pw`, `env`, `q`, `cov`, `sort`）、および選択行（`line=<N>`）をすべて URL ハッシュ＆クエリパラメータに双方向同期し、ページリロード・ブラウザ戻る/進む・URL 共有で完全に状態を復元できる。
 
-1. **トップサマリー & 3 次元フィルタバー**
-   - **Overall Score カード**: `Lines` / `Branches` / `Functions` のスコア（%・`covered / total`・ステータスカラー）。
-   - **Workspace Project フィルタ**: `All Packages` / `@acme/web (apps/web)` / `@acme/ui (packages/ui)` ...
-   - **Playwright Project フィルタ**: `All Playwright Projects` / `Desktop Chrome` / `Mobile Chrome` ...
-   - **Runtime フィルタ**: `All (CSR + SSR)` / `CSR Only` / `SSR Only`
-2. **Project ダッシュボードビュー（2 つの集計タブ）**
-   - **Workspace Packages タブ**: Monorepo 内の各アプリ・パッケージごとの `Lines / Branches / Functions` カバレッジ一覧バーとファイル数・未実行ファイル数。
-   - **Playwright Projects Matrix タブ**: 行に「Workspace Package（またはディレクトリ）」、列に「Playwright Project（`Desktop Chrome`, `Mobile Chrome` 等）」を並べたクロス集計ヒートマップ表。
-3. **VS Code 風ファイルツリーサイドバー & クイックファイル検索 (`⌘P` / `Ctrl+P`)**
+1. **トップバー & パンくず & サマリーカード**
+   - **Overall / Scoped Score カード**: 選択中ディレクトリ（または全体）の `Lines` / `Branches` / `Functions` / `Files` スコア（%・`covered / total`・ステータスカラー）。
+   - **Playwright Project フィルタ**: 複数 Project がある場合のみ表示（`All Playwright Projects` / `Desktop Chrome` / `Mobile Chrome` ...）。
+   - **Runtime フィルタ**: `All (CSR + SSR)` / `CSR Only` / `SSR Only`。
+   - **パンくずナビゲーション**: `All Files / apps / web / src / ...` で上位フォルダへ即移動可能。
+2. **VS Code 風ファイルツリーサイドバー & クイックファイル検索 (`⌘P` / `Ctrl+P`)**
    - 左サイドバーに折りたたみ可能なディレクトリツリー（単一子フォルダのコンパクト表示対応）を表示し、各ディレクトリノードおよびファイルノードに集計済み Lines カバレッジスコアを色分け表示する。
-   - 選択中のファイルノードをハイライト表示し、祖先ディレクトリを自動展開・スクロール追従する。
-   - 任意の画面から `Cmd+P` / `Ctrl+P`（またはヘッダーボタン）でクイックファイル検索モーダルを開き、スペース区切り部分一致・キーボード操作（`↑↓` / `Enter` / `Esc`）で目的ファイルへ即座に遷移できる。
-   - 右ペインのファイル一覧タブでもパス検索・`0% (Untouched)` フィルタを提供。
-4. **ファイル詳細・ソースコード行ハイライトビュー**
+   - ディレクトリノードまたはファイルノードをクリックすると選択中ノードがハイライトされ、右ペインがそのディレクトリ配下のサマリー＋ファイル一覧、またはファイル詳細（コードビュー）へ切り替わる。
+   - サイドバー上で **部分一致検索（スペース区切り）**、**カバレッジ帯フィルタ（`All` / `0%` / `<50%` / `<80%`）**、**ソート切替（`A-Z` / `%↑` 低カバレッジ順）**、**全展開 / 全折りたたみ** を提供。
+   - 任意の画面から `Cmd+P` / `Ctrl+P`（またはヘッダーの `Go to file... ⌘P` ボタン）でクイックファイル検索モーダルを開き、部分一致・キーボード操作（`↑↓` / `Enter` / `Esc`）で目的ファイルへ即座に遷移できる。
+3. **ファイル詳細・ソースコード行ハイライトビュー**
    - 行ガターに実行回数（`16x`）、実行環境バッジ（`CSR` / `SSR` / `CSR+SSR`）、ホバー時の Playwright Project 別内訳（`Desktop Chrome: 12x, Mobile Chrome: 4x`）を表示。
    - 未実行行（赤）、部分通過分岐（黄：未通過側の条件式範囲に下線マーカー）、未実行関数を明示。
 

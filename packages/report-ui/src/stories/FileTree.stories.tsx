@@ -35,7 +35,20 @@ export const UntouchedOnly: Story = {
     ir: mockCoverageData.ir,
     route: {
       ...DEFAULT_ROUTE_STATE,
-      untouchedOnly: true,
+      covFilter: 'untouched',
+    },
+    onUpdateRoute: () => {},
+    onOpenQuickSearch: () => {},
+  },
+};
+
+export const LowCoverageSorted: Story = {
+  args: {
+    ir: mockCoverageData.ir,
+    route: {
+      ...DEFAULT_ROUTE_STATE,
+      covFilter: 'below80',
+      sort: 'coverage-asc',
     },
     onUpdateRoute: () => {},
     onOpenQuickSearch: () => {},

@@ -1,13 +1,55 @@
 import {
-  collectWorkspaceIds,
   fileMetrics,
+  isPathInDir,
+  matchesCoverageFilter,
   pct,
-  summarize,
   tier,
   type MetricSummary,
 } from '../lib/metrics';
 import { serializeHash } from '../router';
 import type { CoverageIR, RouteState } from '../types';
+
+export function Breadcrumb({ route }: { route: RouteState }) {
+  const rootHref = serializeHash({
+    ...route,
+    selectedFile: null,
+    selectedDir: '',
+    line: null,
+  });
+
+  const activePath = route.selectedFile ?? route.selectedDir;
+  const segments = activePath ? activePath.split('/').filter(Boolean) : [];
+
+  return (
+    <nav className="breadcrumb" aria-label="Breadcrumb">
+      <a className={`crumb${segments.length === 0 ? ' current' : ''}`} href={rootHref}>
+        All Files
+      </a>
+      {segments.map((seg, idx) => {
+        const isLast = idx === segments.length - 1;
+        const partialPath = segments.slice(0, idx + 1).join('/');
+        const href =
+          isLast && route.selectedFile
+            ? serializeHash({ ...route, selectedFile: partialPath, line: route.line })
+            : serializeHash({ ...route, selectedFile: null, selectedDir: partialPath, line: null });
+        return (
+          <span key={partialPath} className="crumb-item">
+            <span className="crumb-sep" aria-hidden="true">
+              /
+            </span>
+            {isLast ? (
+              <span className="crumb current">{seg}</span>
+            ) : (
+              <a className="crumb" href={href}>
+                {seg}
+              </a>
+            )}
+          </span>
+        );
+      })}
+    </nav>
+  );
+}
 
 export function SummaryCards({ summary }: { summary: MetricSummary }) {
   const cards = [
@@ -52,207 +94,82 @@ export function SummaryCards({ summary }: { summary: MetricSummary }) {
   );
 }
 
-interface FilesViewProps {
-  ir: CoverageIR;
-  route: RouteState;
-  onUpdateRoute: (patch: Partial<RouteState>, options?: { replace?: boolean }) => void;
-}
+export function FilesView({ ir, route }: { ir: CoverageIR; route: RouteState }) {
+  const terms = route.search.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
-export function FilesView({ ir, route, onUpdateRoute }: FilesViewProps) {
-  const allPaths = Object.keys(ir.files ?? {}).toSorted();
-  const rows = allPaths.flatMap((p) => {
-    const fc = ir.files?.[p];
-    if (!fc) return [];
-    if (route.ws && fc.workspaceProject !== route.ws) return [];
-    if (route.search && !p.toLowerCase().includes(route.search.toLowerCase())) return [];
-    const metrics = fileMetrics(fc, route.pw, route.env);
-    if (route.untouchedOnly && metrics.untouched === 0) return [];
-    return [{ path: p, fc, metrics }];
-  });
+  const rows = Object.keys(ir.files ?? {})
+    .toSorted()
+    .flatMap((p) => {
+      if (!isPathInDir(p, route.selectedDir)) return [];
+      const fc = ir.files?.[p];
+      if (!fc) return [];
+      if (terms.length > 0) {
+        const lower = p.toLowerCase();
+        if (!terms.every((t) => lower.includes(t))) return [];
+      }
+      const metrics = fileMetrics(fc, route.pw, route.env);
+      if (!matchesCoverageFilter(metrics, route.covFilter)) return [];
+      return [{ path: p, metrics }];
+    })
+    .toSorted((a, b) => {
+      if (route.sort === 'coverage-asc') {
+        const diff = pct(a.metrics.lCov, a.metrics.lTot) - pct(b.metrics.lCov, b.metrics.lTot);
+        if (Math.abs(diff) > 0.001) return diff;
+      }
+      return a.path.localeCompare(b.path);
+    });
 
-  return (
-    <>
-      <div className="toolbar">
-        <input
-          type="search"
-          placeholder="Filter files..."
-          value={route.search}
-          onChange={(e) => onUpdateRoute({ search: e.target.value }, { replace: true })}
-        />
-        <label>
-          <input
-            type="checkbox"
-            checked={route.untouchedOnly}
-            onChange={(e) => onUpdateRoute({ untouchedOnly: e.target.checked })}
-          />
-          Untouched (0%) only
-        </label>
-        <span className="pill">{rows.length} files</span>
-      </div>
-
-      <table>
-        <thead>
-          <tr>
-            <th>File</th>
-            <th>Workspace</th>
-            <th className="num">Lines</th>
-            <th className="num">Branches</th>
-            <th className="num">Functions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
-            <tr>
-              <td colSpan={5} style={{ textAlign: 'center', color: 'var(--muted)' }}>
-                No matching files.
-              </td>
-            </tr>
-          ) : (
-            rows.map(({ path, fc, metrics }) => {
-              const lp = pct(metrics.lCov, metrics.lTot);
-              const bp = pct(metrics.bCov, metrics.bTot);
-              const fp = pct(metrics.fCov, metrics.fTot);
-              const href = serializeHash({
-                ...route,
-                selectedFile: path,
-                line: null,
-              });
-              return (
-                <tr key={path}>
-                  <td>
-                    <a className="file-link" href={href}>
-                      {path}
-                    </a>
-                  </td>
-                  <td>
-                    <span className="pill">{fc.workspaceProject || 'root'}</span>
-                  </td>
-                  <td className={`num ${tier(lp)}`}>
-                    {lp.toFixed(1)}% ({metrics.lCov}/{metrics.lTot})
-                  </td>
-                  <td className={`num ${tier(bp)}`}>
-                    {bp.toFixed(1)}% ({metrics.bCov}/{metrics.bTot})
-                  </td>
-                  <td className={`num ${tier(fp)}`}>
-                    {fp.toFixed(1)}% ({metrics.fCov}/{metrics.fTot})
-                  </td>
-                </tr>
-              );
-            })
-          )}
-        </tbody>
-      </table>
-    </>
-  );
-}
-
-export function WorkspaceView({ ir, route }: { ir: CoverageIR; route: RouteState }) {
-  const wsIds = collectWorkspaceIds(ir);
+  const prefix = route.selectedDir ? `${route.selectedDir}/` : '';
 
   return (
     <table>
       <thead>
         <tr>
-          <th>Workspace Project</th>
-          <th className="num">Files</th>
-          <th className="num">Untouched</th>
+          <th>File ({rows.length})</th>
           <th className="num">Lines</th>
           <th className="num">Branches</th>
           <th className="num">Functions</th>
         </tr>
       </thead>
       <tbody>
-        {wsIds.map((ws) => {
-          const s = summarize(ir, ws, route.pw, route.env);
-          const lp = pct(s.lCov, s.lTot);
-          const bp = pct(s.bCov, s.bTot);
-          const fp = pct(s.fCov, s.fTot);
-          const href = serializeHash({
-            ...route,
-            tab: 'files',
-            selectedFile: null,
-            ws,
-            line: null,
-          });
-          return (
-            <tr key={ws}>
-              <td>
-                <a className="file-link" href={href}>
-                  {ws}
-                </a>
-              </td>
-              <td className="num">{s.files}</td>
-              <td className="num">{s.untouched}</td>
-              <td className={`num ${tier(lp)}`}>{lp.toFixed(1)}%</td>
-              <td className={`num ${tier(bp)}`}>{bp.toFixed(1)}%</td>
-              <td className={`num ${tier(fp)}`}>{fp.toFixed(1)}%</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  );
-}
-
-export function MatrixView({ ir, route }: { ir: CoverageIR; route: RouteState }) {
-  const wsIds = collectWorkspaceIds(ir);
-  const pwProjects = ir.playwrightProjects ?? [];
-
-  return (
-    <table>
-      <thead>
-        <tr>
-          <th>Workspace \ Playwright Project</th>
-          <th className="num">All Projects</th>
-          {pwProjects.map((pp) => (
-            <th key={pp} className="num">
-              {pp}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {wsIds.map((ws) => {
-          const allSummary = summarize(ir, ws, '', route.env);
-          const allPct = pct(allSummary.lCov, allSummary.lTot);
-          const allHref = serializeHash({
-            ...route,
-            tab: 'files',
-            selectedFile: null,
-            ws,
-            pw: '',
-            line: null,
-          });
-          return (
-            <tr key={ws}>
-              <td>
-                <a className="file-link" href={allHref}>
-                  {ws}
-                </a>
-              </td>
-              <td className={`num ${tier(allPct)}`}>{allPct.toFixed(1)}%</td>
-              {pwProjects.map((pp) => {
-                const s = summarize(ir, ws, pp, route.env);
-                const p = pct(s.lCov, s.lTot);
-                const cellHref = serializeHash({
-                  ...route,
-                  tab: 'files',
-                  selectedFile: null,
-                  ws,
-                  pw: pp,
-                  line: null,
-                });
-                return (
-                  <td key={pp} className={`num ${tier(p)}`}>
-                    <a className="file-link" style={{ color: 'inherit' }} href={cellHref}>
-                      {p.toFixed(1)}%
-                    </a>
-                  </td>
-                );
-              })}
-            </tr>
-          );
-        })}
+        {rows.length === 0 ? (
+          <tr>
+            <td colSpan={4} style={{ textAlign: 'center', color: 'var(--muted)' }}>
+              No matching files.
+            </td>
+          </tr>
+        ) : (
+          rows.map(({ path, metrics }) => {
+            const lp = pct(metrics.lCov, metrics.lTot);
+            const bp = pct(metrics.bCov, metrics.bTot);
+            const fp = pct(metrics.fCov, metrics.fTot);
+            const href = serializeHash({
+              ...route,
+              selectedFile: path,
+              line: null,
+            });
+            const displayPath =
+              prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path;
+            return (
+              <tr key={path}>
+                <td>
+                  <a className="file-link" href={href}>
+                    {displayPath}
+                  </a>
+                </td>
+                <td className={`num ${tier(lp)}`}>
+                  {lp.toFixed(1)}% ({metrics.lCov}/{metrics.lTot})
+                </td>
+                <td className={`num ${tier(bp)}`}>
+                  {bp.toFixed(1)}% ({metrics.bCov}/{metrics.bTot})
+                </td>
+                <td className={`num ${tier(fp)}`}>
+                  {fp.toFixed(1)}% ({metrics.fCov}/{metrics.fTot})
+                </td>
+              </tr>
+            );
+          })
+        )}
       </tbody>
     </table>
   );
