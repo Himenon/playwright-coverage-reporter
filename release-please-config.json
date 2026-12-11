@@ -24,36 +24,6 @@
           "type": "json",
           "path": "packages/playwright/package.json",
           "jsonpath": "$.version"
-        },
-        {
-          "type": "json",
-          "path": "packages/playwright/package.json",
-          "jsonpath": "$.optionalDependencies['@himenon/playwright-coverage-reporter-darwin-arm64']"
-        },
-        {
-          "type": "json",
-          "path": "packages/playwright/package.json",
-          "jsonpath": "$.optionalDependencies['@himenon/playwright-coverage-reporter-darwin-x64']"
-        },
-        {
-          "type": "json",
-          "path": "packages/playwright/package.json",
-          "jsonpath": "$.optionalDependencies['@himenon/playwright-coverage-reporter-linux-arm64']"
-        },
-        {
-          "type": "json",
-          "path": "packages/playwright/package.json",
-          "jsonpath": "$.optionalDependencies['@himenon/playwright-coverage-reporter-linux-x64']"
-        },
-        {
-          "type": "json",
-          "path": "packages/playwright/package.json",
-          "jsonpath": "$.optionalDependencies['@himenon/playwright-coverage-reporter-win32-arm64']"
-        },
-        {
-          "type": "json",
-          "path": "packages/playwright/package.json",
-          "jsonpath": "$.optionalDependencies['@himenon/playwright-coverage-reporter-win32-x64']"
         }
       ]
     }

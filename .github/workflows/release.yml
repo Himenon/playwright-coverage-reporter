@@ -103,17 +103,25 @@ jobs:
           chmod +x scripts/build-npm-packages.sh
           ./scripts/build-npm-packages.sh "${{ steps.meta.outputs.version }}" dist/npm
 
-      - name: Sync version into packages/playwright/package.json
+      - name: Sync version and platform optionalDependencies into packages/playwright/package.json
         run: |
           node -e '
             const fs = require("fs");
             const p = "packages/playwright/package.json";
             const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
             const ver = process.env.RELEASE_VERSION;
+            const platforms = [
+              "darwin-arm64",
+              "darwin-x64",
+              "linux-arm64",
+              "linux-x64",
+              "win32-arm64",
+              "win32-x64",
+            ];
             pkg.version = ver;
-            for (const dep of Object.keys(pkg.optionalDependencies || {})) {
-              pkg.optionalDependencies[dep] = ver;
-            }
+            pkg.optionalDependencies = Object.fromEntries(
+              platforms.map((slug) => [`@himenon/playwright-coverage-reporter-${slug}`, ver]),
+            );
             fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
           '
         env:
@@ -161,7 +169,7 @@ jobs:
           fi
 
       - name: Prepare GitHub Release assets
-        if: needs.release-please.outputs.release_created == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+        if: needs.release-please.outputs.release_created == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run != true)
         run: |
           mkdir -p dist/release
           cp dist/npm/darwin-arm64/bin/pwcov     dist/release/pwcov-darwin-arm64
@@ -172,8 +180,8 @@ jobs:
           cp dist/npm/win32-x64/bin/pwcov.exe    dist/release/pwcov-win32-x64.exe
           (cd dist/release && sha256sum pwcov-* > SHA256SUMS.txt)
 
-      - name: Upload assets to GitHub Release (release-please)
-        if: needs.release-please.outputs.release_created == 'true'
+      - name: Upload assets to GitHub Release (release-please or workflow_dispatch)
+        if: needs.release-please.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.dry_run != true)
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

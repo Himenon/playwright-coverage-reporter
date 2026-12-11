@@ -64,14 +64,6 @@
   "peerDependencies": {
     "@playwright/test": ">=1.50.0"
   },
-  "optionalDependencies": {
-    "@himenon/playwright-coverage-reporter-darwin-arm64": "0.2.0",
-    "@himenon/playwright-coverage-reporter-darwin-x64": "0.2.0",
-    "@himenon/playwright-coverage-reporter-linux-arm64": "0.2.0",
-    "@himenon/playwright-coverage-reporter-linux-x64": "0.2.0",
-    "@himenon/playwright-coverage-reporter-win32-arm64": "0.2.0",
-    "@himenon/playwright-coverage-reporter-win32-x64": "0.2.0"
-  },
   "engines": {
     "node": ">=22.0.0"
   }

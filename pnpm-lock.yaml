@@ -252,25 +252,6 @@ importers:
       typescript:
         specifier: 7.0.2
         version: 7.0.2
-    optionalDependencies:
-      '@himenon/playwright-coverage-reporter-darwin-arm64':
-        specifier: 0.1.0
-        version: 0.1.0
-      '@himenon/playwright-coverage-reporter-darwin-x64':
-        specifier: 0.1.0
-        version: 0.1.0
-      '@himenon/playwright-coverage-reporter-linux-arm64':
-        specifier: 0.1.0
-        version: 0.1.0
-      '@himenon/playwright-coverage-reporter-linux-x64':
-        specifier: 0.1.0
-        version: 0.1.0
-      '@himenon/playwright-coverage-reporter-win32-arm64':
-        specifier: 0.1.0
-        version: 0.1.0
-      '@himenon/playwright-coverage-reporter-win32-x64':
-        specifier: 0.1.0
-        version: 0.1.0
 
   packages/report-ui:
     dependencies:
@@ -470,36 +451,6 @@ packages:
   '@esbuild/win32-x64@0.28.2':
     resolution: {integrity: sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==}
     engines: {node: '>=18'}
-    cpu: [x64]
-    os: [win32]
-
-  '@himenon/playwright-coverage-reporter-darwin-arm64@0.1.0':
-    resolution: {integrity: sha512-hINQDDKI7ukK21L8WT1HLEMfQNx6cVEvTYYgV5UwiTizAE+twRd9tTK4408OeVE3VdJDEl1dhoHJ6LQgcXaAnQ==}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@himenon/playwright-coverage-reporter-darwin-x64@0.1.0':
-    resolution: {integrity: sha512-ZsvAK875T4WQ8or4xWOErk2btIoI4zGIEPhvF3Q8RhufVXoO9ebaixweJJArCE32uIkOFdhN+9wgPUccg0XVKQ==}
-    cpu: [x64]
-    os: [darwin]
-
-  '@himenon/playwright-coverage-reporter-linux-arm64@0.1.0':
-    resolution: {integrity: sha512-oDirNtP28vXp9WCUr5w5ACc2Rja8LLbOQBnu6Rf9NdwX6LmZFySg/UXSptw3ij2fxIRCHzrJivrocilbst7g+w==}
-    cpu: [arm64]
-    os: [linux]
-
-  '@himenon/playwright-coverage-reporter-linux-x64@0.1.0':
-    resolution: {integrity: sha512-9wVtHkfqMfkyDflSMk9Z046jHzBi8Ji0FFKPSOCMPaXHzRttpxgp2ZvbeUTEt+QwWkfOmol7sHccGXj4l0EZmw==}
-    cpu: [x64]
-    os: [linux]
-
-  '@himenon/playwright-coverage-reporter-win32-arm64@0.1.0':
-    resolution: {integrity: sha512-nqVysY4bUCU05OOY4pKMTCKRTFUYrxAS7BbLGaX3RpExRmw8dAkH4IE1MaO44cs9lrld6yvNLHwuuA9SpSNulg==}
-    cpu: [arm64]
-    os: [win32]
-
-  '@himenon/playwright-coverage-reporter-win32-x64@0.1.0':
-    resolution: {integrity: sha512-7zXZAjxdODr6oPWmcSAnDEnlm0UJycREEeEPG/BoHkizXfGlivho6MtYqr34JY+H+olFRfZYkyZjlxU4Horx0A==}
     cpu: [x64]
     os: [win32]
 
@@ -2126,24 +2077,6 @@ snapshots:
     optional: true
 
   '@esbuild/win32-x64@0.28.2':
-    optional: true
-
-  '@himenon/playwright-coverage-reporter-darwin-arm64@0.1.0':
-    optional: true
-
-  '@himenon/playwright-coverage-reporter-darwin-x64@0.1.0':
-    optional: true
-
-  '@himenon/playwright-coverage-reporter-linux-arm64@0.1.0':
-    optional: true
-
-  '@himenon/playwright-coverage-reporter-linux-x64@0.1.0':
-    optional: true
-
-  '@himenon/playwright-coverage-reporter-win32-arm64@0.1.0':
-    optional: true
-
-  '@himenon/playwright-coverage-reporter-win32-x64@0.1.0':
     optional: true
 
   '@img/colour@1.1.0':
