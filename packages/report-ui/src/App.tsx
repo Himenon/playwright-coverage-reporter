@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CodeViewer } from './components/CodeViewer';
+import { FileTree } from './components/FileTree';
+import { QuickOpenModal } from './components/QuickOpenModal';
 import { FilesView, MatrixView, SummaryCards, WorkspaceView } from './components/Views';
 import { loadCoverageData } from './data/loader';
 import { collectWorkspaceIds, summarize } from './lib/metrics';
@@ -10,6 +12,7 @@ export function App() {
   const [data, setData] = useState<CoverageReportData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [route, setRoute] = useState<RouteState>(() => parseHash(window.location.hash));
+  const [quickOpen, setQuickOpen] = useState(false);
 
   useEffect(() => {
     if (!window.location.hash) {
@@ -20,6 +23,18 @@ export function App() {
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Global Cmd+P / Ctrl+P shortcut for VS Code-style Quick Open file search.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setQuickOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   useEffect(() => {
@@ -86,11 +101,23 @@ export function App() {
   });
 
   return (
-    <>
+    <div className="app-shell">
       <header>
-        <h1>
-          <a href={homeHref}>pwcov — E2E Coverage Report</a>
-        </h1>
+        <div className="header-left">
+          <h1>
+            <a href={homeHref}>pwcov — E2E Coverage Report</a>
+          </h1>
+          <button
+            type="button"
+            className="quick-open-trigger"
+            onClick={() => setQuickOpen(true)}
+            title="Quick Open file (⌘P / Ctrl+P)"
+          >
+            <span>Go to file...</span>
+            <kbd>⌘P</kbd>
+          </button>
+        </div>
+
         <div className="filters">
           <select
             aria-label="Workspace filter"
@@ -130,52 +157,69 @@ export function App() {
         </div>
       </header>
 
-      <main>
-        <SummaryCards summary={overallSummary} />
+      <div className="workspace-shell">
+        <FileTree
+          ir={ir}
+          route={route}
+          onUpdateRoute={updateRoute}
+          onOpenQuickSearch={() => setQuickOpen(true)}
+        />
 
-        <nav className="tabs" aria-label="Report views">
-          {tabs.map((t) => {
-            const active = !route.selectedFile && route.tab === t.id;
-            const href = serializeHash({
-              ...route,
-              tab: t.id,
-              selectedFile: null,
-              line: null,
-            });
-            return (
-              <a key={t.id} className={`tab${active ? ' active' : ''}`} href={href}>
-                {t.label}
-              </a>
-            );
-          })}
-        </nav>
+        <main className="main-pane">
+          <SummaryCards summary={overallSummary} />
 
-        <section>
-          {route.selectedFile ? (
-            selectedCoverage ? (
-              <CodeViewer
-                filePath={route.selectedFile}
-                fileCoverage={selectedCoverage}
-                sourceCode={sources[route.selectedFile] ?? ''}
-                route={route}
-              />
-            ) : (
-              <div className="status-box error">
-                <p>File not found in report: {route.selectedFile}</p>
-                <a className="btn" href={homeHref}>
-                  ← Back to list
+          <nav className="tabs" aria-label="Report views">
+            {tabs.map((t) => {
+              const active = !route.selectedFile && route.tab === t.id;
+              const href = serializeHash({
+                ...route,
+                tab: t.id,
+                selectedFile: null,
+                line: null,
+              });
+              return (
+                <a key={t.id} className={`tab${active ? ' active' : ''}`} href={href}>
+                  {t.label}
                 </a>
-              </div>
-            )
-          ) : route.tab === 'files' ? (
-            <FilesView ir={ir} route={route} onUpdateRoute={updateRoute} />
-          ) : route.tab === 'workspace' ? (
-            <WorkspaceView ir={ir} route={route} />
-          ) : (
-            <MatrixView ir={ir} route={route} />
-          )}
-        </section>
-      </main>
-    </>
+              );
+            })}
+          </nav>
+
+          <section>
+            {route.selectedFile ? (
+              selectedCoverage ? (
+                <CodeViewer
+                  filePath={route.selectedFile}
+                  fileCoverage={selectedCoverage}
+                  sourceCode={sources[route.selectedFile] ?? ''}
+                  route={route}
+                />
+              ) : (
+                <div className="status-box error">
+                  <p>File not found in report: {route.selectedFile}</p>
+                  <a className="btn" href={homeHref}>
+                    ← Back to list
+                  </a>
+                </div>
+              )
+            ) : route.tab === 'files' ? (
+              <FilesView ir={ir} route={route} onUpdateRoute={updateRoute} />
+            ) : route.tab === 'workspace' ? (
+              <WorkspaceView ir={ir} route={route} />
+            ) : (
+              <MatrixView ir={ir} route={route} />
+            )}
+          </section>
+        </main>
+      </div>
+
+      <QuickOpenModal
+        open={quickOpen}
+        ir={ir}
+        route={route}
+        onSelectFile={(filePath) => updateRoute({ selectedFile: filePath, line: null })}
+        onClose={() => setQuickOpen(false)}
+      />
+    </div>
   );
 }
