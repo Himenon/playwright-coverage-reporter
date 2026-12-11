@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.1.0...@himenon/playwright-coverage-reporter-v0.2.0) (2026-12-11)
+
+
+### Features
+
+* **report-ui:** add keyboard navigation (ArrowUp/Down/Left/Right) to file tree ([04a68bf](https://github.com/Himenon/playwright-coverage-reporter/commit/04a68bfe4ee04970bbf9a1900c2ae7ae30577262))
+* **report-ui:** add Storybook v11 preview and enable direct file:// opening via IIFE build ([5503145](https://github.com/Himenon/playwright-coverage-reporter/commit/55031450df8d1b626d658e3c886c4ec148ad72f6))
+* **report-ui:** add VS Code-style file tree with coverage scores and Cmd+P quick file search ([d298873](https://github.com/Himenon/playwright-coverage-reporter/commit/d298873aa6f0600cac73fbd5b23372110f7dfebb))
+
+
+### Bug Fixes
+
+* address v0.1.0 production findings (custom page API, deduped sources, sourcemap & UTF-16 accuracy, CDP lifecycle, source-map-cache) ([96fece5](https://github.com/Himenon/playwright-coverage-reporter/commit/96fece5a059e5ea1f3087779874afccaba105bb3))
+* **report-ui:** move DOM focus with roving tabIndex during file tree keyboard navigation ([302ea4d](https://github.com/Himenon/playwright-coverage-reporter/commit/302ea4da1f5c7923be4eb752dafb23fbe7f4f339))
+
+
+### Code Refactoring
+
+* **report-ui:** remove workspace dropdown and tabs in favor of tree-centric filtering and directory navigation ([92ceb05](https://github.com/Himenon/playwright-coverage-reporter/commit/92ceb052ddc83435b2182638d6bd67bb44623d54))
+
 ## 0.1.0 (2026-12-11)
 
 
