@@ -43,6 +43,9 @@ pnpm run test:go
 # 全テスト (Go + TypeScript)
 pnpm run test
 
+# 静的レポート UI を Storybook v11 でプレビュー起動 (http://localhost:6006)
+pnpm run storybook
+
 # ビルド成果物・カバレッジ出力を一括削除
 pnpm run clean
 

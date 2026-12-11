@@ -10,7 +10,7 @@ import {
   withCoverageReporter,
 } from '../dist/index.js';
 
-test('withCoverageReporter returns @himenon Playwright reporter tuple', () => {
+await test('withCoverageReporter returns @himenon Playwright reporter tuple', () => {
   const opts = {
     rootDir: '../..',
     appRoot: 'apps/web',
@@ -20,7 +20,7 @@ test('withCoverageReporter returns @himenon Playwright reporter tuple', () => {
   assert.deepEqual(tuple, ['@himenon/playwright-coverage-reporter', opts]);
 });
 
-test('getPlatformPackageName maps supported os/arch pairs to @himenon packages', () => {
+await test('getPlatformPackageName maps supported os/arch pairs to @himenon packages', () => {
   assert.equal(
     getPlatformPackageName('darwin', 'arm64'),
     '@himenon/playwright-coverage-reporter-darwin-arm64',
@@ -48,7 +48,7 @@ test('getPlatformPackageName maps supported os/arch pairs to @himenon packages',
   assert.equal(getPlatformPackageName('freebsd', 'x64'), null);
 });
 
-test('buildFinalizeArgs produces shard artifact flags when sharded', () => {
+await test('buildFinalizeArgs produces shard artifact flags when sharded', () => {
   const args = buildFinalizeArgs({
     options: {
       rootDir: '/repo',
@@ -79,7 +79,7 @@ test('buildFinalizeArgs produces shard artifact flags when sharded', () => {
   assert.ok(!args.includes('--output-dir'));
 });
 
-test('buildFinalizeArgs produces direct report flags when non-sharded', () => {
+await test('buildFinalizeArgs produces direct report flags when non-sharded', () => {
   const args = buildFinalizeArgs({
     options: {
       rootDir: '/repo',
@@ -101,14 +101,14 @@ test('buildFinalizeArgs produces direct report flags when non-sharded', () => {
   assert.ok(args.includes('75'));
 });
 
-test('exports custom page/context coverage APIs for custom fixtures', () => {
+await test('exports custom page/context coverage APIs for custom fixtures', () => {
   assert.equal(typeof startCoverage, 'function');
   assert.equal(typeof stopCoverage, 'function');
   assert.equal(typeof startContextCoverage, 'function');
   assert.equal(typeof coverageFixture.page, 'function');
 });
 
-test('buildFinalizeArgs passes ssr-stream and skip-pid-file when collect-cdp is used', () => {
+await test('buildFinalizeArgs passes ssr-stream and skip-pid-file when collect-cdp is used', () => {
   const args = buildFinalizeArgs({
     options: {
       rootDir: '/repo',

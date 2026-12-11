@@ -20,17 +20,41 @@ function cleanOutDirKeepGitkeep(outDir: string): Plugin {
   };
 }
 
+/**
+ * Rewrites Vite's ES module + crossorigin tags into classic deferred script / stylesheet tags
+ * so the built report opens directly via `file://.../coverage/index.html` without CORS errors
+ * while remaining fully compatible with HTTP hosting (GitHub Pages, etc.).
+ */
+function fileProtocolCompatibleHtml(): Plugin {
+  return {
+    name: 'file-protocol-compatible-html',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        return html
+          .replace(/<script\s+type="module"(?:\s+crossorigin)?\s+src=/g, '<script defer src=')
+          .replace(
+            /<link\s+rel="stylesheet"\s+crossorigin\s+href=/g,
+            '<link rel="stylesheet" href=',
+          );
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), cleanOutDirKeepGitkeep(goAssetsOutDir)],
+  plugins: [react(), cleanOutDirKeepGitkeep(goAssetsOutDir), fileProtocolCompatibleHtml()],
   base: './',
   build: {
     outDir: goAssetsOutDir,
     emptyOutDir: false,
     sourcemap: false,
+    modulePreload: false,
     rollupOptions: {
       output: {
+        format: 'iife',
         entryFileNames: 'assets/app.js',
-        chunkFileNames: 'assets/[name]-[hash].js',
         assetFileNames: 'assets/[name][extname]',
       },
     },

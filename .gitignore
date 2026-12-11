@@ -25,6 +25,7 @@ examples/*/next-env.d.ts
 node_modules/
 packages/*/dist/
 packages/*/coverage/
+packages/*/storybook-static/
 *.tsbuildinfo
 
 # OS / Editor

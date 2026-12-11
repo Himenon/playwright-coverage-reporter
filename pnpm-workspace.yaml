@@ -4,9 +4,12 @@ packages:
 
 # 3 days cooldown (3 * 24 * 60 = 4320 minutes) for supply-chain protection
 minimumReleaseAge: 4320
+minimumReleaseAgeExclude:
+  - '@himenon/playwright-coverage-reporter-*'
 
 saveExact: true
 savePrefix: ''
 
 allowBuilds:
+  esbuild: true
   lefthook: true

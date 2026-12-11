@@ -11,6 +11,7 @@
     "**/next-env.d.ts",
     "coverage/**",
     ".pwcov/**",
-    "packages/pwcov/internal/report/assets/**"
+    "packages/pwcov/internal/report/assets/**",
+    "packages/*/storybook-static/**"
   ]
 }

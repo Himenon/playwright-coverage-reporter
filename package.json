@@ -10,6 +10,7 @@
     "build": "pnpm -r run build",
     "build:ui": "pnpm --filter @himenon/report-ui run build",
     "build:go": "pnpm run build:ui && cd packages/pwcov && go build -o ../../bin/pwcov ./cmd/pwcov",
+    "storybook": "pnpm --filter @himenon/report-ui run storybook",
     "clean": "node scripts/clean.mjs",
     "test:ts": "pnpm -r run test",
     "test:go": "cd packages/pwcov && go test -race -count=1 ./...",

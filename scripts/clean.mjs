@@ -14,7 +14,7 @@ const rootTargets = [
   'playwright-report',
 ];
 
-const packageSubTargets = ['dist', 'coverage'];
+const packageSubTargets = ['dist', 'coverage', 'storybook-static'];
 const exampleSubTargets = [
   'coverage',
   'coverage-merged',

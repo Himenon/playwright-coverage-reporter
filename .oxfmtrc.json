@@ -14,6 +14,7 @@
     "coverage/**",
     ".pwcov/**",
     "packages/pwcov/internal/report/assets/**",
+    "packages/*/storybook-static/**",
     "CHANGELOG.md"
   ]
 }

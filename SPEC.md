@@ -311,7 +311,7 @@ $$
 
 ### 8.1 静的 HTML レポート（インタラクティブ SPA / `packages/report-ui`）
 
-ローカル（`file://`）でも GitHub Pages 等の静的ホスティングでもそのまま開ける高速静的 SPA（Vite + React + TypeScript で事前ビルドし、Go バイナリへ `//go:embed` で同梱）を出力する。レポートデータは `coverage-data.json`（HTTP `fetch` 用）および `coverage-data.js`（`file://` フォールバック用）として分離出力する。
+ローカル（`file://`）でも GitHub Pages 等の静的ホスティングでもそのまま開ける高速静的 SPA（Vite + React + TypeScript で IIFE バンドル＋`crossorigin` 除去済みの `index.html` として事前ビルドし、Go バイナリへ `//go:embed` で同梱。UI 事前確認用の Storybook v11 も `packages/report-ui` に同梱）を出力する。レポートデータは `coverage-data.json`（HTTP `fetch` 用）および `coverage-data.js`（`file://` フォールバック用）として分離出力する。
 
 0. **URL 同期（Hash ルーティング）**:
    - タブ（`#/files`, `#/workspace`, `#/matrix`）、ファイル詳細（`#/file/<path>`）、フィルタ（`ws`, `pw`, `env`, `q`, `untouched`）、および選択行（`line=<N>`）をすべて URL ハッシュ＆クエリパラメータに双方向同期し、ページリロード・ブラウザ戻る/進む・URL 共有で完全に状態を復元できる。
