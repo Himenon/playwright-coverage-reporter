@@ -114,29 +114,30 @@ export function App() {
 
         <div className="filters">
           {pwProjects.length > 1 && (
-            <select
-              aria-label="Playwright project filter"
-              value={route.pw}
-              onChange={(e) => updateRoute({ pw: e.target.value })}
-            >
-              <option value="">All Playwright Projects</option>
-              {pwProjects.map((pp) => (
-                <option key={pp} value={pp}>
-                  Playwright: {pp}
-                </option>
-              ))}
-            </select>
+            <label className="filter-field">
+              <span className="filter-label">Projects</span>
+              <select value={route.pw} onChange={(e) => updateRoute({ pw: e.target.value })}>
+                <option value="">All</option>
+                {pwProjects.map((pp) => (
+                  <option key={pp} value={pp}>
+                    {pp}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
 
-          <select
-            aria-label="Runtime filter"
-            value={route.env}
-            onChange={(e) => updateRoute({ env: parseEnv(e.target.value) })}
-          >
-            <option value="all">Runtime: All (CSR + SSR)</option>
-            <option value="csr">Runtime: CSR Only</option>
-            <option value="ssr">Runtime: SSR Only</option>
-          </select>
+          <label className="filter-field">
+            <span className="filter-label">Runtime</span>
+            <select
+              value={route.env}
+              onChange={(e) => updateRoute({ env: parseEnv(e.target.value) })}
+            >
+              <option value="all">All (CSR + SSR)</option>
+              <option value="csr">CSR Only</option>
+              <option value="ssr">SSR Only</option>
+            </select>
+          </label>
         </div>
       </header>
 
