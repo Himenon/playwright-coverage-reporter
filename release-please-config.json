@@ -16,6 +16,7 @@
   "packages": {
     ".": {
       "release-type": "simple",
+      "initial-version": "0.1.0",
       "package-name": "@himenon/playwright-coverage-reporter",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
