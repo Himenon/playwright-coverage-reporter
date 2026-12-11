@@ -32,6 +32,7 @@ type V8ScriptCoverage struct {
 	SourceHash   string       `json:"sourceHash,omitempty"`
 	SourceMapURL string       `json:"sourceMapUrl,omitempty"`
 	SourceMapRaw string       `json:"sourceMapRaw,omitempty"`
+	LineLengths  []int        `json:"lineLengths,omitempty"`
 }
 
 // AtomicRange is a non-overlapping byte interval [StartOffset, EndOffset) carrying
@@ -51,6 +52,7 @@ type MergedChunk struct {
 	Source       string
 	SourceMapURL string
 	SourceMapRaw string
+	LineLengths  []int
 	Segments     []AtomicRange
 }
 
@@ -67,6 +69,7 @@ type chunkAccumulator struct {
 	source       string
 	sourceMapURL string
 	sourceMapRaw string
+	lineLengths  []int
 	entries      []scriptObservation
 }
 
@@ -111,6 +114,7 @@ func (m *ChunkMerger) AddScript(playwrightProject string, env model.RuntimeEnv, 
 			source:       sc.Source,
 			sourceMapURL: sc.SourceMapURL,
 			sourceMapRaw: sc.SourceMapRaw,
+			lineLengths:  sc.LineLengths,
 		}
 		m.chunks[key] = acc
 	} else {
@@ -122,6 +126,9 @@ func (m *ChunkMerger) AddScript(playwrightProject string, env model.RuntimeEnv, 
 		}
 		if acc.sourceMapRaw == "" && sc.SourceMapRaw != "" {
 			acc.sourceMapRaw = sc.SourceMapRaw
+		}
+		if len(acc.lineLengths) == 0 && len(sc.LineLengths) > 0 {
+			acc.lineLengths = sc.LineLengths
 		}
 	}
 	acc.entries = append(acc.entries, scriptObservation{
@@ -153,6 +160,7 @@ func (m *ChunkMerger) Finalize() []*MergedChunk {
 			Source:       acc.source,
 			SourceMapURL: acc.sourceMapURL,
 			SourceMapRaw: acc.sourceMapRaw,
+			LineLengths:  acc.lineLengths,
 			Segments:     segments,
 		})
 	}

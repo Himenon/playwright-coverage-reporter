@@ -63,6 +63,26 @@ test('トップページの表示', async ({ page }) => {
 });
 ```
 
+独自 fixture で `browser.newContext()` から作成した任意の `Page` / `BrowserContext`（例: 認証済みユーザー用ページ）を計測する場合は、`context.close()` の **前** に `startCoverage` / `stopCoverage`（または `startContextCoverage`）を呼び出します。
+
+```ts
+import { test as base } from '@playwright/test';
+import { startCoverage, stopCoverage } from '@himenon/playwright-coverage-reporter';
+
+export const test = base.extend<{ authedPage: Page }>({
+  authedPage: async ({ browser }, use, testInfo) => {
+    const context = await browser.newContext({ storageState: 'auth.json' });
+    const page = await context.newPage();
+    const handle = await startCoverage(page);
+    await use(page);
+    await stopCoverage(handle, testInfo); // context.close() より前に呼ぶ
+    await context.close();
+  },
+});
+```
+
+> **`NODE_V8_COVERAGE` 利用時の注意:** Node.js はプロセスの正常終了時（`SIGTERM`）にカバレッジファイルを書き出します（`SIGKILL` では書き出されません）。Playwright の `webServer` 外でサーバーを起動している場合は、reporter の `onEnd` より前に実行される `globalTeardown` で `SIGTERM` を送り、サーバープロセスの終了を待ってください。
+
 ### 3. Playwright Sharding の統合（CI 連携）
 
 `playwright test --shard=x/y` 実行後、各 Shard が出力した `.cov.gz` を `pwcov merge` で統合します。

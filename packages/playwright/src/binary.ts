@@ -62,12 +62,14 @@ export function resolveBinaryPath(explicit?: string): string {
 export interface FinalizeArgsInput {
   options: CoverageReporterOptions;
   csrStreamPath: string;
+  ssrStreamPath?: string;
+  skipPidFilePath?: string;
   shard?: { current: number; total: number } | null;
   shardOutPath?: string;
 }
 
 export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
-  const { options, csrStreamPath, shard, shardOutPath } = input;
+  const { options, csrStreamPath, ssrStreamPath, skipPidFilePath, shard, shardOutPath } = input;
   const args: string[] = ['finalize'];
 
   args.push('--root', options.rootDir ?? process.cwd());
@@ -86,10 +88,16 @@ export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
   if (csrStreamPath) {
     args.push('--csr-stream', csrStreamPath);
   }
+  if (ssrStreamPath) {
+    args.push('--ssr-stream', ssrStreamPath);
+  }
+  if (skipPidFilePath) {
+    args.push('--skip-pid-file', skipPidFilePath);
+  }
   if (options.server?.v8CoverageDir) {
     args.push('--v8-dir', options.server.v8CoverageDir);
   }
-  if (options.server?.cdp?.port) {
+  if (!ssrStreamPath && options.server?.cdp?.port) {
     args.push('--cdp-host', options.server.cdp.host ?? '127.0.0.1');
     args.push('--cdp-port', String(options.server.cdp.port));
   }

@@ -111,3 +111,47 @@ export async function getCachedValue() {
 		t.Fatalf("return line 4 should be counted as executable")
 	}
 }
+
+func TestScanSourceSkipsMultiLineImportsParamTypesAndSplitsIfElseBranches(t *testing.T) {
+	src := `import {
+  Backdrop,
+  Button,
+} from '@mui/material';
+
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: {
+    error?: string;
+  };
+}) {
+  if (searchParams.error) {
+    return 'err';
+  } else {
+    return 'ok';
+  }
+}
+`
+	fc := ScanSource("apps/web/src/app/page.tsx", "@acme/web", []byte(src))
+
+	// Multi-line import lines (1-4) and inline parameter type annotation lines (8-11) must not be executable.
+	for _, nonExec := range []int{1, 2, 3, 4, 8, 9, 10, 11} {
+		if _, exists := fc.Lines[nonExec]; exists {
+			t.Fatalf("line %d should not be executable", nonExec)
+		}
+	}
+	// Executable body lines: 13 (if), 14 (return 'err'), 16 (return 'ok')
+	for _, execLine := range []int{13, 14, 16} {
+		if _, exists := fc.Lines[execLine]; !exists {
+			t.Fatalf("line %d should be executable", execLine)
+		}
+	}
+
+	if len(fc.Branches) != 2 {
+		t.Fatalf("expected 2 branch arms for if/else, got %d: %+v", len(fc.Branches), fc.Branches)
+	}
+	arm0, arm1 := fc.Branches[0], fc.Branches[1]
+	if arm0.StartLine == arm1.StartLine && arm0.EndLine == arm1.EndLine {
+		t.Fatalf("expected distinct spans for if/else branch arms, got arm0=%+v arm1=%+v", arm0, arm1)
+	}
+}

@@ -56,6 +56,7 @@ export interface V8ScriptCoverage {
   url: string;
   functions: V8Function[];
   source?: string;
+  sourceHash?: string;
   sourceMapUrl?: string;
 }
 

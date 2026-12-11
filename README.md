@@ -63,6 +63,26 @@ test('renders home page', async ({ page }) => {
 });
 ```
 
+If you create custom `BrowserContext` / `Page` instances in your own fixtures (e.g., authenticated user contexts), attach coverage with `startCoverage` / `stopCoverage` (or `startContextCoverage`) **before** closing the context:
+
+```ts
+import { test as base } from '@playwright/test';
+import { startCoverage, stopCoverage } from '@himenon/playwright-coverage-reporter';
+
+export const test = base.extend<{ authedPage: Page }>({
+  authedPage: async ({ browser }, use, testInfo) => {
+    const context = await browser.newContext({ storageState: 'auth.json' });
+    const page = await context.newPage();
+    const handle = await startCoverage(page);
+    await use(page);
+    await stopCoverage(handle, testInfo); // Must run BEFORE context.close()
+    await context.close();
+  },
+});
+```
+
+> **Note on `NODE_V8_COVERAGE` (Server-side coverage):** Node.js flushes `NODE_V8_COVERAGE` JSON files on graceful process exit (`SIGTERM`), not `SIGKILL`. If you manage your server outside Playwright's `webServer`, send `SIGTERM` and wait for the server process to exit in Playwright's `globalTeardown` (which runs before the reporter's `onEnd`).
+
 ### 3. Merge Shards in CI (Playwright Sharding)
 
 After running `playwright test --shard=x/y`, merge the `.cov.gz` files produced by each shard with `pwcov merge`:

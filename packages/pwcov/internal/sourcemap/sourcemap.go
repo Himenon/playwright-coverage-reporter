@@ -271,23 +271,45 @@ func (sm *SourceMap) sourceAt(idx int) string {
 	return src
 }
 
-// OffsetIndex maps UTF-8 byte offsets in a generated script to 1-based line and 0-based column.
+// OffsetIndex maps UTF-16 code unit offsets (matching V8 and SourceMap v3)
+// in a generated script to 1-based line and 0-based UTF-16 column.
 type OffsetIndex struct {
 	lineStarts []int
 }
 
-// NewOffsetIndex builds a line-start offset index for a script source string.
+// NewOffsetIndex builds a UTF-16 line-start offset index for a script source string.
 func NewOffsetIndex(src string) *OffsetIndex {
 	starts := []int{0}
-	for i := 0; i < len(src); i++ {
-		if src[i] == '\n' {
-			starts = append(starts, i+1)
+	utf16Offset := 0
+	for _, r := range src {
+		if r == '\n' {
+			utf16Offset++
+			starts = append(starts, utf16Offset)
+		} else if r > 0xFFFF {
+			utf16Offset += 2
+		} else {
+			utf16Offset++
 		}
 	}
 	return &OffsetIndex{lineStarts: starts}
 }
 
-// PositionFor converts a 0-based byte offset to (1-based line, 0-based column).
+// NewOffsetIndexFromLineLengths builds a UTF-16 OffsetIndex from Node.js NODE_V8_COVERAGE
+// source-map-cache lineLengths (each line length excludes the trailing newline character).
+func NewOffsetIndexFromLineLengths(lineLengths []int) *OffsetIndex {
+	if len(lineLengths) == 0 {
+		return nil
+	}
+	starts := make([]int, 0, len(lineLengths))
+	offset := 0
+	for _, l := range lineLengths {
+		starts = append(starts, offset)
+		offset += l + 1
+	}
+	return &OffsetIndex{lineStarts: starts}
+}
+
+// PositionFor converts a 0-based UTF-16 offset to (1-based line, 0-based UTF-16 column).
 func (oi *OffsetIndex) PositionFor(offset int) (int, int) {
 	if offset < 0 {
 		return 1, 0
@@ -301,9 +323,51 @@ func (oi *OffsetIndex) PositionFor(offset int) (int, int) {
 	return lineIdx + 1, offset - oi.lineStarts[lineIdx]
 }
 
+// OffsetFor converts a (1-based line, 0-based UTF-16 column) to a 0-based UTF-16 offset.
+func (oi *OffsetIndex) OffsetFor(genLine, genCol int) int {
+	if len(oi.lineStarts) == 0 {
+		return genCol
+	}
+	lineIdx := genLine - 1
+	if lineIdx < 0 {
+		lineIdx = 0
+	}
+	if lineIdx >= len(oi.lineStarts) {
+		lineIdx = len(oi.lineStarts) - 1
+	}
+	if genCol < 0 {
+		genCol = 0
+	}
+	return oi.lineStarts[lineIdx] + genCol
+}
+
+func isIgnoredScriptURL(rawURL string) bool {
+	s := strings.ToLower(strings.TrimSpace(rawURL))
+	if s == "" {
+		return true
+	}
+	if strings.HasPrefix(s, "node:") ||
+		strings.HasPrefix(s, "internal/") ||
+		strings.HasPrefix(s, "extensions::") ||
+		strings.HasPrefix(s, "chrome-extension://") ||
+		strings.HasPrefix(s, "devtools://") ||
+		strings.Contains(s, "/node_modules/") ||
+		strings.Contains(s, "\\node_modules\\") ||
+		strings.HasPrefix(s, "node_modules/") {
+		return true
+	}
+	return false
+}
+
 // NormalizeSourcePath converts Webpack, Turbopack, file://, or relative source paths
 // into a canonical Monorepo root-relative POSIX path. Returns ("", false) for excluded/internal files.
 func NormalizeSourcePath(rawSource, monorepoRoot, appRoot string) (string, bool) {
+	return NormalizeSourcePathWithMapDir(rawSource, monorepoRoot, appRoot, "")
+}
+
+// NormalizeSourcePathWithMapDir resolves rawSource into a Monorepo root-relative POSIX path,
+// using mapDir as the base directory for non-virtual relative paths (e.g. ../../src/... in disk .map files).
+func NormalizeSourcePathWithMapDir(rawSource, monorepoRoot, appRoot, mapDir string) (string, bool) {
 	s := strings.TrimSpace(rawSource)
 	if s == "" {
 		return "", false
@@ -314,11 +378,13 @@ func NormalizeSourcePath(rawSource, monorepoRoot, appRoot string) (string, bool)
 		s = s[:qIdx]
 	}
 
-	// Ignore internal virtual modules and raw HTTP/HTTPS page URLs immediately.
+	// Ignore internal virtual modules, webpack externals, and raw HTTP/HTTPS page URLs immediately.
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "http://") ||
 		strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "external ") ||
 		strings.Contains(lower, "webpack/runtime/") ||
+		strings.Contains(lower, "webpack/bootstrap") ||
 		strings.Contains(lower, "turbopack:///[turbopack]") ||
 		strings.Contains(lower, "__nextjs_") ||
 		strings.Contains(lower, "/node_modules/") ||
@@ -330,15 +396,26 @@ func NormalizeSourcePath(rawSource, monorepoRoot, appRoot string) (string, bool)
 		return "", false
 	}
 
+	fromVirtualScheme := false
 	// Unwrap Turbopack scheme: turbopack:///[project]/apps/web/src/page.tsx
 	if strings.HasPrefix(s, "turbopack:///") {
+		fromVirtualScheme = true
 		s = strings.TrimPrefix(s, "turbopack:///")
 		s = strings.TrimPrefix(s, "[project]/")
 	} else if strings.HasPrefix(s, "webpack://") {
 		// Unwrap Webpack scheme: webpack://_N_E/./src/page.tsx or webpack://<pkg>/../../packages/ui/src/Button.tsx
+		fromVirtualScheme = true
 		rest := strings.TrimPrefix(s, "webpack://")
 		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			ns := strings.ToLower(rest[:slash])
+			switch ns {
+			case "next", "next-server", "webpack", "react", "react-dom":
+				return "", false
+			}
 			rest = rest[slash+1:]
+		}
+		if strings.HasPrefix(strings.ToLower(rest), "external ") {
+			return "", false
 		}
 		s = rest
 	} else if strings.HasPrefix(s, "file://") {
@@ -352,6 +429,15 @@ func NormalizeSourcePath(rawSource, monorepoRoot, appRoot string) (string, bool)
 	s = filepath.ToSlash(s)
 	if s == "" || strings.Contains(s, "node_modules/") || strings.HasPrefix(s, ".next/") || strings.Contains(s, "/.next/") {
 		return "", false
+	}
+
+	// For non-virtual relative paths inside a disk .map file, resolve relative to the .map directory first.
+	if !fromVirtualScheme && mapDir != "" && !strings.HasPrefix(s, "/") {
+		absResolved := filepath.Clean(filepath.Join(mapDir, filepath.FromSlash(s)))
+		s = filepath.ToSlash(absResolved)
+		if strings.Contains(s, "/node_modules/") || strings.HasPrefix(s, "node_modules/") {
+			return "", false
+		}
 	}
 
 	// If absolute filesystem path, make relative to monorepoRoot.
@@ -388,7 +474,40 @@ type ProjectOptions struct {
 	MonorepoRoot string
 	AppRoot      string // e.g. "apps/web" (used to resolve webpack://_N_E/./src/... paths)
 	BuildDir     string // e.g. "/repo/apps/web/.next" for local .map resolution
+	HasInclude   bool   // When true, hits for files not present in ir.Files (ScanWorkspace) are discarded
 	Workers      int
+}
+
+func hasPositiveCount(pc model.ProjectCounts) bool {
+	for _, c := range pc {
+		if c.CSR > 0 || c.SSR > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeMaxCounts(dst, src model.ProjectCounts) {
+	for proj, sc := range src {
+		dc := dst[proj]
+		if sc.CSR > dc.CSR {
+			dc.CSR = sc.CSR
+		}
+		if sc.SSR > dc.SSR {
+			dc.SSR = sc.SSR
+		}
+		dst[proj] = dc
+	}
+}
+
+func findContainingSegment(segments []merger.AtomicRange, offset int) (merger.AtomicRange, bool) {
+	idx := sort.Search(len(segments), func(i int) bool {
+		return segments[i].EndOffset > offset
+	})
+	if idx < len(segments) && segments[idx].StartOffset <= offset {
+		return segments[idx], true
+	}
+	return merger.AtomicRange{}, false
 }
 
 // ProjectChunks resolves each unique MergedChunk ONCE in parallel and projects its
@@ -406,11 +525,23 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		workers = 1
 	}
 
-	type fileHit struct {
-		path      string
-		line      int
-		col       int
-		counts    model.ProjectCounts
+	rootExists := false
+	if opts.MonorepoRoot != "" {
+		if st, err := os.Stat(opts.MonorepoRoot); err == nil && st.IsDir() {
+			rootExists = true
+		}
+	}
+
+	type lineHit struct {
+		path   string
+		line   int
+		counts model.ProjectCounts
+	}
+	type colHit struct {
+		path   string
+		line   int
+		col    int
+		counts model.ProjectCounts
 	}
 
 	jobs := make(chan *merger.MergedChunk, len(chunks))
@@ -420,128 +551,176 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 	close(jobs)
 
 	var (
-		mu   sync.Mutex
-		wg   sync.WaitGroup
-		hits []fileHit
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		allLines []lineHit
+		allCols  []colHit
 	)
 
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var localHits []fileHit
+			var localLines []lineHit
+			var localCols []colHit
+
 			for chunk := range jobs {
-				sm, scriptSrc := resolveChunkSourceMapAndSource(chunk, opts)
+				if isIgnoredScriptURL(chunk.URL) || len(chunk.Segments) == 0 {
+					continue
+				}
+				sm, scriptSrc, mapDir := resolveChunkSourceMapAndSource(chunk, opts)
+				var oi *OffsetIndex
+				if scriptSrc != "" {
+					oi = NewOffsetIndex(scriptSrc)
+				} else if len(chunk.LineLengths) > 0 {
+					oi = NewOffsetIndexFromLineLengths(chunk.LineLengths)
+				}
+
 				if sm == nil {
 					// Fallback: if chunk URL directly maps to a workspace source file without sourcemap.
-					if norm, ok := NormalizeSourcePath(chunk.URL, opts.MonorepoRoot, opts.AppRoot); ok && scriptSrc != "" {
-						oi := NewOffsetIndex(scriptSrc)
+					if norm, ok := NormalizeSourcePathWithMapDir(chunk.URL, opts.MonorepoRoot, opts.AppRoot, ""); ok && oi != nil {
+						lineMax := make(map[int]model.ProjectCounts)
 						for _, seg := range chunk.Segments {
+							if !hasPositiveCount(seg.Counts) {
+								continue
+							}
 							startLine, startCol := oi.PositionFor(seg.StartOffset)
 							endLine, _ := oi.PositionFor(max(seg.StartOffset, seg.EndOffset-1))
 							for l := startLine; l <= endLine; l++ {
-								localHits = append(localHits, fileHit{path: norm, line: l, col: startCol, counts: seg.Counts})
+								if lineMax[l] == nil {
+									lineMax[l] = model.ProjectCounts{}
+								}
+								mergeMaxCounts(lineMax[l], seg.Counts)
 							}
+							localCols = append(localCols, colHit{path: norm, line: startLine, col: startCol, counts: seg.Counts})
+						}
+						for l, cnt := range lineMax {
+							localLines = append(localLines, lineHit{path: norm, line: l, counts: cnt})
 						}
 					}
 					continue
 				}
 
-				var oi *OffsetIndex
-				if scriptSrc != "" {
-					oi = NewOffsetIndex(scriptSrc)
+				if oi == nil {
+					continue
 				}
 
-				for _, seg := range chunk.Segments {
-					if oi == nil {
+				// Mapping-centric lookup: each decoded mapping (genLine, genCol) belongs to AT MOST ONE
+				// disjoint V8 AtomicRange. This prevents 0-count uncovered branches from being contaminated
+				// by adjacent executed ranges.
+				type fileLineKey struct {
+					path string
+					line int
+				}
+				type fileColKey struct {
+					path string
+					line int
+					col  int
+				}
+				chunkLineMax := make(map[fileLineKey]model.ProjectCounts)
+				chunkColMax := make(map[fileColKey]model.ProjectCounts)
+
+				for lineIdx, segs := range sm.Lines {
+					if len(segs) == 0 {
 						continue
 					}
-					startLine, startCol := oi.PositionFor(seg.StartOffset)
-					endLine, endCol := oi.PositionFor(max(seg.StartOffset, seg.EndOffset-1))
-
-					// Emit hits for every decoded mapping within [startLine:startCol, endLine:endCol].
-					// This accurately handles both multi-line and single-line minified bundles (Turbopack / Webpack).
-					seenOrig := make(map[string]map[int]bool)
-					recordOrig := func(origSrc string, origLine, origCol int) {
-						if normPath, valid := NormalizeSourcePath(origSrc, opts.MonorepoRoot, opts.AppRoot); valid {
-							if seenOrig[normPath] == nil {
-								seenOrig[normPath] = make(map[int]bool)
-							}
-							if !seenOrig[normPath][origLine] {
-								seenOrig[normPath][origLine] = true
-								localHits = append(localHits, fileHit{
-									path:   normPath,
-									line:   origLine,
-									col:    origCol,
-									counts: seg.Counts,
-								})
-							}
-						}
-					}
-
-					for genLine := startLine; genLine <= endLine; genLine++ {
-						lineIdx := genLine - 1
-						if lineIdx < 0 || lineIdx >= len(sm.Lines) {
+					genLine := lineIdx + 1
+					for _, m := range segs {
+						if m.SrcIdx < 0 || m.SrcIdx >= len(sm.Sources) {
 							continue
 						}
-						segs := sm.Lines[lineIdx]
-						if len(segs) == 0 {
+						genOffset := oi.OffsetFor(genLine, m.GenCol)
+						seg, ok := findContainingSegment(chunk.Segments, genOffset)
+						if !ok || !hasPositiveCount(seg.Counts) {
 							continue
 						}
-						minCol := 0
-						if genLine == startLine {
-							minCol = startCol
+						origSrc := sm.sourceAt(m.SrcIdx)
+						normPath, valid := NormalizeSourcePathWithMapDir(origSrc, opts.MonorepoRoot, opts.AppRoot, mapDir)
+						if !valid {
+							continue
 						}
-						maxCol := 1 << 30
-						if genLine == endLine {
-							maxCol = endCol
+						lk := fileLineKey{path: normPath, line: m.OrigLine}
+						if chunkLineMax[lk] == nil {
+							chunkLineMax[lk] = model.ProjectCounts{}
 						}
+						mergeMaxCounts(chunkLineMax[lk], seg.Counts)
 
-						// Find first mapping with GenCol >= minCol (or the enclosing mapping just before minCol).
-						pos := sort.Search(len(segs), func(i int) bool {
-							return segs[i].GenCol >= minCol
-						})
-						if pos > 0 && (pos >= len(segs) || segs[pos].GenCol > minCol) {
-							prev := segs[pos-1]
-							if prev.SrcIdx >= 0 && prev.SrcIdx < len(sm.Sources) {
-								recordOrig(sm.sourceAt(prev.SrcIdx), prev.OrigLine, prev.OrigCol)
-							}
+						ck := fileColKey{path: normPath, line: m.OrigLine, col: m.OrigCol}
+						if chunkColMax[ck] == nil {
+							chunkColMax[ck] = model.ProjectCounts{}
 						}
-						for k := pos; k < len(segs) && segs[k].GenCol <= maxCol; k++ {
-							m := segs[k]
-							if m.SrcIdx >= 0 && m.SrcIdx < len(sm.Sources) {
-								recordOrig(sm.sourceAt(m.SrcIdx), m.OrigLine, m.OrigCol)
-							}
-						}
+						mergeMaxCounts(chunkColMax[ck], seg.Counts)
 					}
+				}
+
+				for lk, cnt := range chunkLineMax {
+					localLines = append(localLines, lineHit{path: lk.path, line: lk.line, counts: cnt})
+				}
+				for ck, cnt := range chunkColMax {
+					localCols = append(localCols, colHit{path: ck.path, line: ck.line, col: ck.col, counts: cnt})
 				}
 			}
 
-			if len(localHits) > 0 {
+			if len(localLines) > 0 || len(localCols) > 0 {
 				mu.Lock()
-				hits = append(hits, localHits...)
+				allLines = append(allLines, localLines...)
+				allCols = append(allCols, localCols...)
 				mu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
 
-	// Project collected hits onto the Canonical Source Grid in ir.
-	for _, h := range hits {
+	// Cache filesystem existence checks when MonorepoRoot exists on disk.
+	existsCache := make(map[string]bool)
+	fileExistsOnDisk := func(relPath string) bool {
+		if !rootExists {
+			return true
+		}
+		if v, ok := existsCache[relPath]; ok {
+			return v
+		}
+		_, err := os.Stat(filepath.Join(opts.MonorepoRoot, filepath.FromSlash(relPath)))
+		existsCache[relPath] = (err == nil)
+		return err == nil
+	}
+
+	resolveFileCoverage := func(relPath string) *model.FileCoverage {
+		if fc, exists := ir.Files[relPath]; exists {
+			return fc
+		}
+		if opts.HasInclude {
+			return nil
+		}
+		if !fileExistsOnDisk(relPath) {
+			return nil
+		}
+		projID := "root"
+		if res != nil {
+			projID = res.ResolveProject(relPath)
+		}
+		fc := model.NewFileCoverage(relPath, projID, "")
+		ir.Files[relPath] = fc
+		return fc
+	}
+
+	// Project collected line hits onto the Canonical Source Grid in ir.
+	for _, h := range allLines {
+		fc := resolveFileCoverage(h.path)
+		if fc == nil {
+			continue
+		}
 		for proj := range h.counts {
 			ir.RegisterPlaywrightProject(proj)
 		}
 
-		fc, exists := ir.Files[h.path]
-		if !exists {
-			projID := "root"
-			if res != nil {
-				projID = res.ResolveProject(h.path)
+		// For files scanned by ScanWorkspace (SourceHash != ""), do not inflate the denominator
+		// by adding non-executable lines (imports, type annotations, comments) to fc.Lines.
+		if fc.SourceHash != "" && len(fc.Lines) > 0 {
+			if _, tracked := fc.Lines[h.line]; !tracked {
+				continue
 			}
-			fc = model.NewFileCoverage(h.path, projID, "")
-			ir.Files[h.path] = fc
 		}
-
 		if fc.Lines[h.line] == nil {
 			fc.Lines[h.line] = model.ProjectCounts{}
 		}
@@ -557,24 +736,34 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 				fn.Counts.Merge(h.counts)
 			}
 		}
+	}
 
-		// Project hits onto matching Branches.
+	// Project column-accurate hits onto matching Branches.
+	for _, h := range allCols {
+		fc := resolveFileCoverage(h.path)
+		if fc == nil {
+			continue
+		}
 		for i := range fc.Branches {
 			br := &fc.Branches[i]
-			if h.line >= br.StartLine && h.line <= br.EndLine {
-				if br.Counts == nil {
-					br.Counts = model.ProjectCounts{}
-				}
-				// Arm 0 matches first half / direct line; Arm 1 matches later columns or subsequent lines.
-				if br.Arm == 0 || h.line > br.StartLine || h.col >= br.StartCol {
-					br.Counts.Merge(h.counts)
-				}
+			if h.line < br.StartLine || h.line > br.EndLine {
+				continue
 			}
+			if h.line == br.StartLine && h.col < br.StartCol {
+				continue
+			}
+			if h.line == br.EndLine && br.EndCol > 0 && h.col > br.EndCol {
+				continue
+			}
+			if br.Counts == nil {
+				br.Counts = model.ProjectCounts{}
+			}
+			br.Counts.Merge(h.counts)
 		}
 	}
 }
 
-func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptions) (*SourceMap, string) {
+func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptions) (*SourceMap, string, string) {
 	scriptSrc := chunk.Source
 	if scriptSrc == "" {
 		scriptSrc = tryReadLocalScript(chunk.URL, opts.BuildDir)
@@ -582,7 +771,15 @@ func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptio
 
 	if chunk.SourceMapRaw != "" {
 		if sm, err := Parse([]byte(chunk.SourceMapRaw)); err == nil {
-			return sm, scriptSrc
+			mapDir := ""
+			if strings.HasPrefix(chunk.URL, "file://") {
+				if u, uErr := url.Parse(chunk.URL); uErr == nil {
+					mapDir = filepath.Dir(u.Path)
+				}
+			} else if filepath.IsAbs(chunk.URL) {
+				mapDir = filepath.Dir(chunk.URL)
+			}
+			return sm, scriptSrc, mapDir
 		}
 	}
 
@@ -596,20 +793,20 @@ func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptio
 		if idx := strings.Index(mapURL, "base64,"); idx >= 0 {
 			if decoded, err := base64.StdEncoding.DecodeString(mapURL[idx+7:]); err == nil {
 				if sm, err := Parse(decoded); err == nil {
-					return sm, scriptSrc
+					return sm, scriptSrc, ""
 				}
 			}
 		}
 	}
 
 	// 2. Local disk .map lookup (Next.js .next/static & .next/server)
-	if data := tryReadLocalSourceMap(chunk.URL, mapURL, opts.BuildDir); len(data) > 0 {
+	if data, mapPath := tryReadLocalSourceMap(chunk.URL, mapURL, opts.BuildDir); len(data) > 0 {
 		if sm, err := Parse(data); err == nil {
-			return sm, scriptSrc
+			return sm, scriptSrc, filepath.Dir(mapPath)
 		}
 	}
 
-	return nil, scriptSrc
+	return nil, scriptSrc, ""
 }
 
 func extractSourceMappingURL(src string) string {
@@ -639,7 +836,7 @@ func tryReadLocalScript(scriptURL, buildDir string) string {
 	return ""
 }
 
-func tryReadLocalSourceMap(scriptURL, mapURL, buildDir string) []byte {
+func tryReadLocalSourceMap(scriptURL, mapURL, buildDir string) ([]byte, string) {
 	var candidates []string
 	for _, scriptPath := range localScriptCandidates(scriptURL, buildDir) {
 		if mapURL != "" && !strings.HasPrefix(mapURL, "http://") && !strings.HasPrefix(mapURL, "https://") && !strings.HasPrefix(mapURL, "data:") {
@@ -649,10 +846,10 @@ func tryReadLocalSourceMap(scriptURL, mapURL, buildDir string) []byte {
 	}
 	for _, p := range candidates {
 		if data, err := os.ReadFile(p); err == nil {
-			return data
+			return data, p
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 func localScriptCandidates(scriptURL, buildDir string) []string {

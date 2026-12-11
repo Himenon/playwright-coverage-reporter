@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/astgrid"
@@ -41,13 +46,15 @@ func run(args []string) error {
 		return nil
 	case "finalize":
 		return runFinalize(args[1:])
+	case "collect-cdp":
+		return runCollectCDP(args[1:])
 	case "merge":
 		return runMerge(args[1:])
 	case "help", "--help", "-h":
 		printUsage()
 		return nil
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected: finalize, merge, version)", args[0])
+		return fmt.Errorf("unknown subcommand %q (expected: finalize, collect-cdp, merge, version)", args[0])
 	}
 }
 
@@ -55,9 +62,97 @@ func printUsage() {
 	fmt.Println(`pwcov - High-speed Playwright E2E Coverage Reporter (Go Core Engine)
 
 Usage:
-  pwcov finalize [flags]   Ingest CSR/SSR V8 coverage, resolve SourceMaps, and emit shard IR or reports
-  pwcov merge    [flags]   Merge multiple .cov.gz shard IRs and generate reports (no .next required)
-  pwcov version            Print CLI version`)
+  pwcov finalize    [flags]   Ingest CSR/SSR V8 coverage, resolve SourceMaps, and emit shard IR or reports
+  pwcov collect-cdp [flags]   Attach to Node.js --inspect CDP, start coverage, and flush on EOF/SIGTERM
+  pwcov merge       [flags]   Merge multiple .cov.gz shard IRs and generate reports (no .next required)
+  pwcov version               Print CLI version`)
+}
+
+func runCollectCDP(args []string) error {
+	fs := flag.NewFlagSet("collect-cdp", flag.ContinueOnError)
+	cdpHost := fs.String("cdp-host", "127.0.0.1", "Node.js --inspect CDP host")
+	cdpPort := fs.Int("cdp-port", 9230, "Node.js --inspect CDP port")
+	ssrProject := fs.String("ssr-project", "[Server (SSR/ISR)]", "Playwright project label for server-side coverage")
+	outPath := fs.String("out", "", "Output JSONL stream path for collected SSR coverage")
+	pidFile := fs.String("pid-file", "", "Optional output file for deduplicated server PID (written only when scripts > 0)")
+	connectTimeout := fs.Duration("connect-timeout", 15*time.Second, "Maximum time to wait for --inspect endpoint")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *cdpPort <= 0 || *outPath == "" {
+		return fmt.Errorf("--cdp-port and --out are required")
+	}
+
+	deadline := time.Now().Add(*connectTimeout)
+	var client *cdp.Client
+	var lastErr error
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c, err := cdp.Connect(ctx, *cdpHost, *cdpPort)
+		cancel()
+		if err == nil {
+			client = c
+			break
+		}
+		lastErr = err
+		time.Sleep(250 * time.Millisecond)
+	}
+	if client == nil {
+		return fmt.Errorf("connect cdp %s:%d: %w", *cdpHost, *cdpPort, lastErr)
+	}
+	defer client.Close()
+
+	startCtx, startCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := client.StartPreciseCoverage(startCtx); err != nil {
+		startCancel()
+		return fmt.Errorf("start precise coverage: %w", err)
+	}
+	pid, _ := client.GetProcessPID(startCtx)
+	startCancel()
+
+	// Wait until parent closes stdin (EOF) or sends SIGINT/SIGTERM.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	eofCh := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		close(eofCh)
+	}()
+
+	select {
+	case <-eofCh:
+	case <-sigCh:
+	}
+
+	takeCtx, takeCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer takeCancel()
+	scripts, err := client.TakePreciseCoverage(takeCtx)
+	if err != nil {
+		return fmt.Errorf("take precise coverage: %w", err)
+	}
+	if len(scripts) == 0 {
+		return nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
+		return err
+	}
+	rec := v8ingest.StreamRecord{
+		PlaywrightProject: *ssrProject,
+		Env:               model.EnvSSR,
+		Scripts:           scripts,
+	}
+	payload, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*outPath, append(payload, '\n'), 0o644); err != nil {
+		return err
+	}
+	if *pidFile != "" && pid > 0 {
+		_ = os.WriteFile(*pidFile, []byte(strconv.Itoa(pid)+"\n"), 0o644)
+	}
+	return nil
 }
 
 func runFinalize(args []string) error {
@@ -68,6 +163,8 @@ func runFinalize(args []string) error {
 	include := fs.String("include", "", "Comma-separated include globs (POSIX)")
 	exclude := fs.String("exclude", "", "Comma-separated exclude globs (POSIX)")
 	csrStream := fs.String("csr-stream", "", "Path to JSONL CSR coverage stream file")
+	ssrStream := fs.String("ssr-stream", "", "Path to JSONL SSR coverage stream file (from pwcov collect-cdp)")
+	skipPIDFile := fs.String("skip-pid-file", "", "Optional file containing PIDs already collected via CDP")
 	v8Dir := fs.String("v8-dir", "", "Path to NODE_V8_COVERAGE directory for server workers")
 	cdpHost := fs.String("cdp-host", "127.0.0.1", "Node.js --inspect CDP host")
 	cdpPort := fs.Int("cdp-port", 0, "Node.js --inspect CDP port (0 to disable)")
@@ -98,10 +195,13 @@ func runFinalize(args []string) error {
 		ir.Shard = &model.ShardInfo{Index: *shardIndex, Total: *shardTotal}
 	}
 
+	includeGlobs := splitGlobList(*include)
+	excludeGlobs := splitGlobList(*exclude)
+
 	// Build Canonical Source Grid including all untouched 0% files.
 	scanned, err := astgrid.ScanWorkspace(absRoot, res, astgrid.ScanOptions{
-		Include: splitGlobList(*include),
-		Exclude: splitGlobList(*exclude),
+		Include: includeGlobs,
+		Exclude: excludeGlobs,
 	})
 	if err != nil {
 		return err
@@ -119,16 +219,27 @@ func runFinalize(args []string) error {
 		}
 	}
 
-	// 2. Collect SSR/ISR coverage via CDP (--inspect) if configured.
+	// 2. Collect SSR/ISR coverage via CDP (--inspect) stream or direct connection.
 	skipPIDs := make(map[int]bool)
-	if *cdpPort > 0 {
+	if *ssrStream != "" {
+		if n, err := v8ingest.IngestStreamFile(*ssrStream, cm); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("ingest ssr stream: %w", err)
+		} else if n > 0 && *skipPIDFile != "" {
+			if rawPID, readErr := os.ReadFile(*skipPIDFile); readErr == nil {
+				if pid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && pid > 0 {
+					skipPIDs[pid] = true
+				}
+			}
+		}
+	} else if *cdpPort > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		client, err := cdp.Connect(ctx, *cdpHost, *cdpPort)
 		if err == nil {
-			if pid, pidErr := client.GetProcessPID(ctx); pidErr == nil && pid > 0 {
-				skipPIDs[pid] = true
-			}
-			if scripts, covErr := client.TakePreciseCoverage(ctx); covErr == nil {
+			pid, _ := client.GetProcessPID(ctx)
+			if scripts, covErr := client.TakePreciseCoverage(ctx); covErr == nil && len(scripts) > 0 {
+				if pid > 0 {
+					skipPIDs[pid] = true
+				}
 				for _, sc := range scripts {
 					cm.AddScript(*ssrProject, model.EnvSSR, sc)
 				}
@@ -150,6 +261,7 @@ func runFinalize(args []string) error {
 		MonorepoRoot: absRoot,
 		AppRoot:      *appRoot,
 		BuildDir:     *buildDir,
+		HasInclude:   len(includeGlobs) > 0,
 	})
 
 	if *shardOut != "" {

@@ -3,6 +3,8 @@ package v8ingest
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,21 +15,32 @@ import (
 	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/model"
 )
 
-// StreamRecord is a single JSONL line emitted by the Playwright TypeScript adapter.
+// StreamRecord is a single JSONL line emitted by the Playwright TypeScript adapter
+// or the Go CDP collector.
 type StreamRecord struct {
 	PlaywrightProject string                    `json:"playwrightProject"`
 	Env               model.RuntimeEnv          `json:"env"`
 	Scripts           []merger.V8ScriptCoverage `json:"scripts"`
 }
 
-// NodeV8CoverageFile matches Node.js NODE_V8_COVERAGE JSON file structure.
+// NodeSourceMapCacheEntry mirrors an entry in Node.js NODE_V8_COVERAGE `source-map-cache`.
+type NodeSourceMapCacheEntry struct {
+	LineLengths []int           `json:"lineLengths,omitempty"`
+	Data        json.RawMessage `json:"data,omitempty"`
+	URL         string          `json:"url,omitempty"`
+}
+
+// NodeV8CoverageFile matches Node.js NODE_V8_COVERAGE JSON file structure,
+// including optional `source-map-cache` emitted for runtime-transpiled code (e.g. tsx).
 type NodeV8CoverageFile struct {
-	Result []merger.V8ScriptCoverage `json:"result"`
+	Result         []merger.V8ScriptCoverage          `json:"result"`
+	SourceMapCache map[string]NodeSourceMapCacheEntry `json:"source-map-cache,omitempty"`
 }
 
 var reNodeV8Filename = regexp.MustCompile(`^coverage-(\d+)-\d+-\d+\.json$`)
 
-// IngestStreamFile reads a JSONL file written by @pwcov/playwright and feeds scripts into cm.
+// IngestStreamFile reads a JSONL file written by @himenon/playwright-coverage-reporter
+// and feeds scripts into cm without any fixed line-length cap.
 func IngestStreamFile(path string, cm *merger.ChunkMerger) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -35,34 +48,37 @@ func IngestStreamFile(path string, cm *merger.ChunkMerger) (int, error) {
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	// Allow large V8 coverage lines (up to 64MB).
-	scanner.Buffer(make([]byte, 64*1024), 64*1024*1024)
-
+	reader := bufio.NewReaderSize(f, 256*1024)
 	count := 0
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	for {
+		rawLine, readErr := reader.ReadBytes('\n')
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return count, readErr
 		}
-		var rec StreamRecord
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			return count, err
+		line := strings.TrimSpace(string(rawLine))
+		if line != "" {
+			var rec StreamRecord
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				return count, err
+			}
+			env := rec.Env
+			if env == "" {
+				env = model.EnvCSR
+			}
+			proj := rec.PlaywrightProject
+			if proj == "" {
+				proj = "default"
+			}
+			for _, sc := range rec.Scripts {
+				cm.AddScript(proj, env, sc)
+				count++
+			}
 		}
-		env := rec.Env
-		if env == "" {
-			env = model.EnvCSR
-		}
-		proj := rec.PlaywrightProject
-		if proj == "" {
-			proj = "default"
-		}
-		for _, sc := range rec.Scripts {
-			cm.AddScript(proj, env, sc)
-			count++
+		if errors.Is(readErr, io.EOF) {
+			break
 		}
 	}
-	return count, scanner.Err()
+	return count, nil
 }
 
 // IngestNodeV8Dir reads NODE_V8_COVERAGE JSON files from dir into cm as SSR coverage.
@@ -101,6 +117,17 @@ func IngestNodeV8Dir(dir string, playwrightProject string, skipPIDs map[int]bool
 			continue
 		}
 		for _, sc := range file.Result {
+			if cacheEntry, ok := file.SourceMapCache[sc.URL]; ok {
+				if len(cacheEntry.Data) > 0 && string(cacheEntry.Data) != "null" && sc.SourceMapRaw == "" {
+					sc.SourceMapRaw = string(cacheEntry.Data)
+				}
+				if len(cacheEntry.LineLengths) > 0 && len(sc.LineLengths) == 0 {
+					sc.LineLengths = cacheEntry.LineLengths
+				}
+				if cacheEntry.URL != "" && sc.SourceMapURL == "" {
+					sc.SourceMapURL = cacheEntry.URL
+				}
+			}
 			cm.AddScript(playwrightProject, model.EnvSSR, sc)
 			ingested++
 		}

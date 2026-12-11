@@ -181,3 +181,79 @@ func TestParseIndexedSourceMapSectionsTurbopack(t *testing.T) {
 		t.Fatal("expected Turbopack virtual data URI to be excluded")
 	}
 }
+
+func TestNormalizeSourcePathExcludesNextInternalsAndExternals(t *testing.T) {
+	if _, ok := NormalizeSourcePath("webpack://next/./dist/esm/server/app-render/app-render.js", "/repo", "apps/web"); ok {
+		t.Fatal("expected webpack://next/ namespace to be excluded")
+	}
+	if _, ok := NormalizeSourcePath(`external commonjs "next/dist/compiled/react"`, "/repo", "apps/web"); ok {
+		t.Fatal("expected webpack external module to be excluded")
+	}
+	if _, ok := NormalizeSourcePathWithMapDir("../../src/server/base-server.ts", "/repo", "apps/web", "/repo/node_modules/next/dist/server"); ok {
+		t.Fatal("expected relative path inside node_modules mapDir to be excluded")
+	}
+}
+
+func TestOffsetIndexUTF16WithJapaneseAndEmoji(t *testing.T) {
+	// "あいう" is 3 UTF-16 code units (9 UTF-8 bytes), "🚀" is 2 UTF-16 code units (4 UTF-8 bytes).
+	src := "const s = 'あいう🚀';\nconst x = 1;\n"
+	oi := NewOffsetIndex(src)
+	// Line 1 has: "const s = '" (11) + "あいう" (3) + "🚀" (2) + "';" (2) + "\n" (1) = 19 UTF-16 units
+	line, col := oi.PositionFor(19)
+	if line != 2 || col != 0 {
+		t.Fatalf("expected UTF-16 offset 19 to be line 2 col 0, got line %d col %d", line, col)
+	}
+	if got := oi.OffsetFor(2, 0); got != 19 {
+		t.Fatalf("expected OffsetFor(2, 0) = 19, got %d", got)
+	}
+
+	// Verify NewOffsetIndexFromLineLengths matches Node.js source-map-cache format.
+	oiLL := NewOffsetIndexFromLineLengths([]int{18, 12})
+	if got := oiLL.OffsetFor(2, 0); got != 19 {
+		t.Fatalf("expected lineLengths OffsetFor(2, 0) = 19, got %d", got)
+	}
+}
+
+func TestProjectChunksDoesNotContaminateUncoveredAdjacentRangeAndEnforcesInclude(t *testing.T) {
+	// Line 1 (col 0): executed (count=1)
+	// Line 2 (col 0): uncovered branch (count=0, e.g. redirect())
+	// Line 3 (col 0): executed (count=1)
+	// Mappings: gen(1,0)->orig(1,0), gen(2,0)->orig(2,0), gen(3,0)->orig(3,0)
+	rawMap := `{"version":3,"sources":["webpack://_N_E/./src/page.tsx","webpack://_N_E/./src/outside.js"],"mappings":"AAAA;AACA;AACA"}`
+	compiledJS := "if (ok) {\nredirect();\n}\nreturn 1;\n"
+
+	ir := model.NewCoverageIR("/repo")
+	ir.Files["apps/web/src/page.tsx"] = astgrid.ScanSource("apps/web/src/page.tsx", "@acme/web", []byte("if (ok) {\n  redirect();\n}\nreturn 1;\n"))
+
+	cm := merger.NewChunkMerger()
+	cm.AddScript("Desktop Chrome", model.EnvSSR, merger.V8ScriptCoverage{
+		URL:          "file:///repo/apps/web/.next/server/app/page.js",
+		Source:       compiledJS,
+		SourceMapRaw: rawMap,
+		Functions: []merger.V8Function{{
+			FunctionName: "Page",
+			Ranges: []merger.V8Range{
+				{StartOffset: 0, EndOffset: len(compiledJS), Count: 1},
+				// Uncovered inner range covering `redirect();\n` (offsets 10..22)
+				{StartOffset: 10, EndOffset: 22, Count: 0},
+			},
+		}},
+	})
+
+	ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{
+		MonorepoRoot: "/repo",
+		AppRoot:      "apps/web",
+		HasInclude:   true,
+	})
+
+	fc := ir.Files["apps/web/src/page.tsx"]
+	if fc.Lines[1]["Desktop Chrome"].SSR != 1 {
+		t.Fatalf("expected line 1 to have SSR=1, got %+v", fc.Lines[1])
+	}
+	if fc.Lines[2]["Desktop Chrome"].SSR != 0 {
+		t.Fatalf("expected uncovered line 2 (redirect) to stay SSR=0, got %+v", fc.Lines[2])
+	}
+	if _, exists := ir.Files["apps/web/src/outside.js"]; exists {
+		t.Fatalf("expected out-of-include file to be discarded when HasInclude=true")
+	}
+}

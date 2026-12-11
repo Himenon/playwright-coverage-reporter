@@ -57,6 +57,8 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 	branchID := 0
 	inTypeBlock := false
 	typeBraceDepth := 0
+	inTypeAliasExpr := false
+	inImportBlock := false
 
 	for idx, rawLine := range cleanedLines {
 		lineNum := idx + 1
@@ -69,24 +71,67 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 			origTrimmed = strings.TrimSpace(rawLines[idx])
 		}
 
-		// Track multi-line TypeScript interface / type object blocks so type-only lines are excluded.
-		if inTypeBlock {
-			typeBraceDepth += strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
-			if typeBraceDepth <= 0 {
-				inTypeBlock = false
-				typeBraceDepth = 0
+		// Track multi-line import / re-export statements:
+		//   import {
+		//     Backdrop,
+		//   } from '@mui/material';
+		if inImportBlock {
+			if strings.Contains(trimmed, "from ") || strings.HasSuffix(trimmed, ";") || strings.Contains(trimmed, "}") && strings.Contains(trimmed, "from") {
+				inImportBlock = false
 			}
 			continue
 		}
 
-		if isTypeOnlyLine(trimmed) {
-			if strings.Contains(trimmed, "{") {
-				depth := strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
+		// Track multi-line TypeScript interface / type object / inline parameter type blocks
+		// so type-only lines (e.g. `}: {`, `searchParams: { ... };`) are excluded.
+		if inTypeBlock {
+			for _, ch := range trimmed {
+				if ch == '{' {
+					typeBraceDepth++
+				} else if ch == '}' {
+					typeBraceDepth--
+					if typeBraceDepth <= 0 {
+						inTypeBlock = false
+						typeBraceDepth = 0
+						break
+					}
+				}
+			}
+			continue
+		}
+
+		// Track multi-line non-brace type aliases (e.g. `type Role =\n  | 'admin'\n  | 'user';`).
+		if inTypeAliasExpr {
+			if strings.HasSuffix(trimmed, ";") {
+				inTypeAliasExpr = false
+			} else if !strings.HasPrefix(trimmed, "|") && !strings.HasPrefix(trimmed, "&") {
+				inTypeAliasExpr = false
+			} else {
+				continue
+			}
+		}
+
+		if isTypeOnlyLine(trimmed) || isInlineParamTypeBlockStart(trimmed) {
+			bracePart := trimmed
+			if isInlineParamTypeBlockStart(trimmed) {
+				if colonIdx := strings.IndexByte(trimmed, ':'); colonIdx >= 0 {
+					bracePart = trimmed[colonIdx+1:]
+				}
+			}
+			if strings.Contains(bracePart, "{") {
+				depth := strings.Count(bracePart, "{") - strings.Count(bracePart, "}")
 				if depth > 0 {
 					inTypeBlock = true
 					typeBraceDepth = depth
 				}
+			} else if (strings.HasPrefix(trimmed, "type ") || strings.HasPrefix(trimmed, "export type ")) && !strings.HasSuffix(trimmed, ";") {
+				inTypeAliasExpr = true
 			}
+			continue
+		}
+
+		if isMultiLineImportStart(trimmed) {
+			inImportBlock = true
 			continue
 		}
 
@@ -135,21 +180,55 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 			})
 		}
 
-		// Detect branches.
+		// Detect branches with distinct arm spans so covering one branch arm does not mark the other covered.
 		if loc := reIfStmt.FindStringIndex(rawLine); loc != nil {
-			endLine := findBlockEndLine(cleanedLines, idx)
-			fc.Branches = append(fc.Branches,
-				model.BranchCoverage{
-					ID: branchID, Arm: 0,
-					StartLine: lineNum, StartCol: loc[0], EndLine: endLine, EndCol: len(cleanedLines[endLine-1]),
-					Counts: model.ProjectCounts{},
-				},
-				model.BranchCoverage{
-					ID: branchID, Arm: 1,
-					StartLine: lineNum, StartCol: loc[0], EndLine: endLine, EndCol: len(cleanedLines[endLine-1]),
-					Counts: model.ProjectCounts{},
-				},
-			)
+			consequentEnd := findBlockEndLine(cleanedLines, idx)
+			bodyStartLine := lineNum
+			bodyStartCol := findConditionEndCol(rawLine, loc[0])
+			if bodyStartCol >= len(rawLine) && consequentEnd > lineNum {
+				bodyStartLine = lineNum + 1
+				bodyStartCol = 0
+			}
+
+			elseLineIdx := findElseClauseLine(cleanedLines, consequentEnd-1)
+			if elseLineIdx >= 0 {
+				elseEnd := findBlockEndLine(cleanedLines, elseLineIdx)
+				elseStartLine := elseLineIdx + 1
+				elseStartCol := 0
+				if eLoc := reElseStmt.FindStringIndex(cleanedLines[elseLineIdx]); eLoc != nil {
+					elseStartCol = eLoc[1]
+					if elseEnd > elseStartLine {
+						elseStartLine++
+						elseStartCol = 0
+					}
+				}
+				fc.Branches = append(fc.Branches,
+					model.BranchCoverage{
+						ID: branchID, Arm: 0,
+						StartLine: bodyStartLine, StartCol: bodyStartCol, EndLine: consequentEnd, EndCol: len(cleanedLines[consequentEnd-1]),
+						Counts: model.ProjectCounts{},
+					},
+					model.BranchCoverage{
+						ID: branchID, Arm: 1,
+						StartLine: elseStartLine, StartCol: elseStartCol, EndLine: elseEnd, EndCol: len(cleanedLines[elseEnd-1]),
+						Counts: model.ProjectCounts{},
+					},
+				)
+			} else {
+				// Single-arm if (cond) { body }: Arm 0 = condition evaluation, Arm 1 = body execution.
+				fc.Branches = append(fc.Branches,
+					model.BranchCoverage{
+						ID: branchID, Arm: 0,
+						StartLine: lineNum, StartCol: loc[0], EndLine: lineNum, EndCol: bodyStartCol,
+						Counts: model.ProjectCounts{},
+					},
+					model.BranchCoverage{
+						ID: branchID, Arm: 1,
+						StartLine: bodyStartLine, StartCol: bodyStartCol, EndLine: consequentEnd, EndCol: len(cleanedLines[consequentEnd-1]),
+						Counts: model.ProjectCounts{},
+					},
+				)
+			}
 			branchID++
 		} else if loc := reElseStmt.FindStringIndex(rawLine); loc != nil {
 			// Else arm already paired with preceding if; if standalone else-if it was caught above.
@@ -183,20 +262,23 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 			}
 		}
 
-		if loc := reTernary.FindStringIndex(rawLine); loc != nil && strings.Contains(rawLine[loc[0]:], ":") {
-			fc.Branches = append(fc.Branches,
-				model.BranchCoverage{
-					ID: branchID, Arm: 0,
-					StartLine: lineNum, StartCol: loc[0], EndLine: lineNum, EndCol: len(rawLine),
-					Counts: model.ProjectCounts{},
-				},
-				model.BranchCoverage{
-					ID: branchID, Arm: 1,
-					StartLine: lineNum, StartCol: loc[0], EndLine: lineNum, EndCol: len(rawLine),
-					Counts: model.ProjectCounts{},
-				},
-			)
-			branchID++
+		if loc := reTernary.FindStringIndex(rawLine); loc != nil {
+			if colonRel := strings.IndexByte(rawLine[loc[0]:], ':'); colonRel > 0 {
+				colonCol := loc[0] + colonRel
+				fc.Branches = append(fc.Branches,
+					model.BranchCoverage{
+						ID: branchID, Arm: 0,
+						StartLine: lineNum, StartCol: loc[0] + 1, EndLine: lineNum, EndCol: colonCol,
+						Counts: model.ProjectCounts{},
+					},
+					model.BranchCoverage{
+						ID: branchID, Arm: 1,
+						StartLine: lineNum, StartCol: colonCol + 1, EndLine: lineNum, EndCol: len(rawLine),
+						Counts: model.ProjectCounts{},
+					},
+				)
+				branchID++
+			}
 		}
 	}
 
@@ -316,6 +398,71 @@ func isTypeOnlyLine(trimmed string) bool {
 		}
 	}
 	return false
+}
+
+// isInlineParamTypeBlockStart matches destructured parameter type annotation lines like `}: {` or `}: Props) {`.
+func isInlineParamTypeBlockStart(trimmed string) bool {
+	if !strings.HasPrefix(trimmed, "}") && !strings.HasPrefix(trimmed, ")") {
+		return false
+	}
+	rest := strings.TrimSpace(trimmed[1:])
+	if !strings.HasPrefix(rest, ":") {
+		return false
+	}
+	afterColon := strings.TrimSpace(rest[1:])
+	// `}: {` starts an inline object type annotation block.
+	return strings.HasPrefix(afterColon, "{")
+}
+
+// isMultiLineImportStart detects `import {` or `export {` statements that span multiple lines.
+func isMultiLineImportStart(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "export {") || strings.HasPrefix(trimmed, "export type {") {
+		if strings.Contains(trimmed, "{") && !strings.Contains(trimmed, "}") {
+			return true
+		}
+	}
+	return false
+}
+
+func findConditionEndCol(line string, ifStart int) int {
+	open := strings.IndexByte(line[ifStart:], '(')
+	if open < 0 {
+		return len(line)
+	}
+	depth := 0
+	for i := ifStart + open; i < len(line); i++ {
+		if line[i] == '(' {
+			depth++
+		} else if line[i] == ')' {
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(line)
+}
+
+func findElseClauseLine(lines []string, consequentEndIdx int) int {
+	if consequentEndIdx < 0 || consequentEndIdx >= len(lines) {
+		return -1
+	}
+	// Check `} else {` on the same line as closing brace.
+	if reElseStmt.MatchString(lines[consequentEndIdx]) {
+		return consequentEndIdx
+	}
+	// Check next non-empty line for `else {` or `else if`.
+	for i := consequentEndIdx + 1; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "else") && reElseStmt.MatchString(t) {
+			return i
+		}
+		break
+	}
+	return -1
 }
 
 func isImportOrDirectiveOnly(trimmed string) bool {

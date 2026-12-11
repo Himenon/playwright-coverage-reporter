@@ -138,8 +138,8 @@ Chromium 系ブラウザに対しては Playwright の `BrowserContext.newCDPSes
 Next.js（`next start` / `next dev`）は内部で親 CLI プロセスから Render Worker 等の子プロセスを fork する構成をとることがあり、単一の `--inspect` ポートだけでは別プロセスで処理された SSR / ISR や短命ワーカーのカバレッジを取りこぼすケースがある。
 
 - `NODE_V8_COVERAGE=.pwcov/v8-server` を併用設定可能にする。
-- Shard 終了時（サーバー停止または `v8.takeCoverage()` フラッシュ後）に、Go Engine が当該ディレクトリ内の `coverage-<pid>-<timestamp>-<seq>.json` を並列パースして取り込む。
-- **重複加算防止（PID Deduplication）**: CDP `--inspect` で既に直接デルタ回収している対象プロセスの PID（`Runtime.evaluate("process.pid")` で事前取得）と一致する `NODE_V8_COVERAGE` ファイルは自動除外（または未回収末尾差分のみ補完）し、子ワーカープロセス分のカバレッジのみをクリーンに統合する。
+- Shard 終了時（サーバー停止または `v8.takeCoverage()` フラッシュ後）に、Go Engine が当該ディレクトリ内の `coverage-<pid>-<timestamp>-<seq>.json` を並列パースして取り込む。`tsx` 等のランタイム変換コード向けに出力される `source-map-cache`（`data` / `lineLengths`）も読み込む。
+- **重複加算防止（PID Deduplication）**: CDP `--inspect`（`pwcov collect-cdp` が `onBegin`〜`onEnd` で常駐接続し `StartPreciseCoverage` / `TakePreciseCoverage` を実行）で 1 件以上のスクリプトを回収できた対象プロセスの PID のみを `NODE_V8_COVERAGE` 取り込みから自動除外する。
 
 ### 4.3 2 軸の「プロジェクト」帰属ルール
 

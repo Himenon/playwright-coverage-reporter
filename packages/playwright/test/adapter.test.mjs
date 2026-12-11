@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildFinalizeArgs, getPlatformPackageName, withCoverageReporter } from '../dist/index.js';
+import {
+  buildFinalizeArgs,
+  coverageFixture,
+  getPlatformPackageName,
+  startContextCoverage,
+  startCoverage,
+  stopCoverage,
+  withCoverageReporter,
+} from '../dist/index.js';
 
 test('withCoverageReporter returns @himenon Playwright reporter tuple', () => {
   const opts = {
@@ -91,4 +99,31 @@ test('buildFinalizeArgs produces direct report flags when non-sharded', () => {
   assert.ok(args.includes('--github-summary'));
   assert.ok(args.includes('--threshold-lines'));
   assert.ok(args.includes('75'));
+});
+
+test('exports custom page/context coverage APIs for custom fixtures', () => {
+  assert.equal(typeof startCoverage, 'function');
+  assert.equal(typeof stopCoverage, 'function');
+  assert.equal(typeof startContextCoverage, 'function');
+  assert.equal(typeof coverageFixture.page, 'function');
+});
+
+test('buildFinalizeArgs passes ssr-stream and skip-pid-file when collect-cdp is used', () => {
+  const args = buildFinalizeArgs({
+    options: {
+      rootDir: '/repo',
+      server: {
+        cdp: { host: '127.0.0.1', port: 9230 },
+        v8CoverageDir: '.pwcov/v8-server',
+      },
+    },
+    csrStreamPath: '/repo/.pwcov/csr-local.jsonl',
+    ssrStreamPath: '/repo/.pwcov/ssr-cdp-local.jsonl',
+    skipPidFilePath: '/repo/.pwcov/ssr-cdp-local.pid',
+  });
+  assert.ok(args.includes('--ssr-stream'));
+  assert.ok(args.includes('/repo/.pwcov/ssr-cdp-local.jsonl'));
+  assert.ok(args.includes('--skip-pid-file'));
+  assert.ok(args.includes('/repo/.pwcov/ssr-cdp-local.pid'));
+  assert.ok(!args.includes('--cdp-port'));
 });
