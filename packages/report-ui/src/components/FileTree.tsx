@@ -65,6 +65,7 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
   });
 
   const activeNodeRef = useRef<HTMLAnchorElement | null>(null);
+  const shouldFocusActiveRef = useRef(false);
 
   useEffect(() => {
     const target = route.selectedFile ?? route.selectedDir;
@@ -88,6 +89,10 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
   useEffect(() => {
     if (activeNodeRef.current) {
       activeNodeRef.current.scrollIntoView({ block: 'nearest' });
+      if (shouldFocusActiveRef.current) {
+        shouldFocusActiveRef.current = false;
+        activeNodeRef.current.focus();
+      }
     }
   }, [route.selectedFile, route.selectedDir, expanded]);
 
@@ -150,7 +155,10 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
     });
   };
 
-  const selectItem = (item: VisibleTreeItem) => {
+  const selectItem = (item: VisibleTreeItem, focusAfter = false) => {
+    if (focusAfter) {
+      shouldFocusActiveRef.current = true;
+    }
     if (item.kind === 'root') {
       onUpdateRoute({ selectedFile: null, selectedDir: '', line: null });
     } else if (item.kind === 'dir') {
@@ -183,19 +191,19 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       const next = visibleItems[Math.min(idx + 1, visibleItems.length - 1)];
-      if (next) selectItem(next);
+      if (next) selectItem(next, true);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       const prev = visibleItems[Math.max(idx - 1, 0)];
-      if (prev) selectItem(prev);
+      if (prev) selectItem(prev, true);
     } else if (e.key === 'Home') {
       e.preventDefault();
       const first = visibleItems[0];
-      if (first) selectItem(first);
+      if (first) selectItem(first, true);
     } else if (e.key === 'End') {
       e.preventDefault();
       const last = visibleItems[visibleItems.length - 1];
-      if (last) selectItem(last);
+      if (last) selectItem(last, true);
     } else if (e.key === 'ArrowRight' && current?.kind === 'dir') {
       e.preventDefault();
       const isOpen = forceExpandAll || expanded.has(current.path);
@@ -203,7 +211,7 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
         setDirExpanded(current.path, true);
       } else if (current.hasChildren && idx + 1 < visibleItems.length) {
         const firstChild = visibleItems[idx + 1];
-        if (firstChild) selectItem(firstChild);
+        if (firstChild) selectItem(firstChild, true);
       }
     } else if (e.key === 'ArrowLeft' && current) {
       e.preventDefault();
@@ -215,7 +223,7 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
             (current.parentPath === '' && item.kind === 'root') ||
             (item.kind === 'dir' && item.path === current.parentPath),
         );
-        if (parent) selectItem(parent);
+        if (parent) selectItem(parent, true);
       }
     }
   };
@@ -275,6 +283,7 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
                 ref={isActiveDir ? activeNodeRef : undefined}
                 className="tree-node-link"
                 href={dirHref}
+                tabIndex={isActiveDir ? 0 : -1}
                 aria-current={isActiveDir ? 'location' : undefined}
                 onClick={() => {
                   if (!isOpen) toggleDir(node.path);
@@ -304,6 +313,7 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
           className={`tree-row tree-file${isActive ? ' active' : ''}`}
           style={{ paddingLeft: paddingLeft + 18 }}
           href={href}
+          tabIndex={isActive ? 0 : -1}
           role="treeitem"
           aria-selected={isActive}
           aria-current={isActive ? 'page' : undefined}
@@ -383,7 +393,6 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
       <div
         className="tree-scroll"
         role="tree"
-        tabIndex={0}
         aria-label="Coverage file tree"
         onKeyDown={handleTreeKeyDown}
       >
@@ -391,6 +400,7 @@ export function FileTree({ ir, route, onUpdateRoute, onOpenQuickSearch }: FileTr
           ref={rootActive ? activeNodeRef : undefined}
           className={`tree-row tree-root${rootActive ? ' active' : ''}`}
           href={rootHref}
+          tabIndex={rootActive ? 0 : -1}
           role="treeitem"
           aria-selected={rootActive}
           aria-current={rootActive ? 'location' : undefined}

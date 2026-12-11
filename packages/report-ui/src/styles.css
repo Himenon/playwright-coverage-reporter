@@ -224,6 +224,12 @@ header {
   background: rgba(88, 166, 255, 0.08);
 }
 
+.tree-row:focus-visible,
+.tree-node-link:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .tree-row.active {
   background: var(--accent-bg);
   border-left-color: var(--accent);
