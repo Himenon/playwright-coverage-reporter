@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.1.0 (2026-12-11)
+
+
+### Features
+
+* add examples/sample-app with pnpm workspace alias, fix exports default condition and brace glob splitting ([4cefa84](https://github.com/Himenon/playwright-coverage-reporter/commit/4cefa847e1e72fee2c066b7e0673bd282c10b873))
+* add Next.js 16 example (use cache/client/server, PPR) and Indexed SourceMap support for Turbopack ([bd12858](https://github.com/Himenon/playwright-coverage-reporter/commit/bd1285864d07bfbe3bd4c994cc1905cc3b6363de))
+* build static report-ui SPA with hash URL routing and Go embed ([fdbfdcc](https://github.com/Himenon/playwright-coverage-reporter/commit/fdbfdcc60b0e0fd4e24c378d8672a20ccba3a03c))
+* configure [@himenon](https://github.com/himenon) npm distribution with 6-platform Go binary optionalDependencies and release workflow ([fcf11fb](https://github.com/Himenon/playwright-coverage-reporter/commit/fcf11fbea948c48eef2d20ff2e3d425d108f03d6))
+* implement Go core engine, Playwright TS adapter, reporters, and GitHub Actions CI ([9e4c14b](https://github.com/Himenon/playwright-coverage-reporter/commit/9e4c14babd7ff83345d7d03c08a3a96359dc394b))
+* initialize ([a088057](https://github.com/Himenon/playwright-coverage-reporter/commit/a088057db6ca06f4e64b4def44d7bc0fc2599fc3))
+
+
+### Code Refactoring
+
+* move Go core engine module into packages/pwcov ([975de8a](https://github.com/Himenon/playwright-coverage-reporter/commit/975de8a67a14f6a798674d6d860a5acec064a653))
+* rename npm package to @himenon/playwright-coverage-reporter ([c6aa44e](https://github.com/Himenon/playwright-coverage-reporter/commit/c6aa44eac08a8fa4af9ff622e803bf4b18b58971))
+
+
+### Documentation
+
+* add AGENTS.md with SPEC.md sync and development guidelines ([5698a9b](https://github.com/Himenon/playwright-coverage-reporter/commit/5698a9bcde170af8a09517ebc7de349af653c5d2))
+* add architecture and design specification in SPEC.md ([5436f13](https://github.com/Himenon/playwright-coverage-reporter/commit/5436f13ec829353eabbde953a2605831f4a2e0e6))
+* add installation and quick start guide to root README.md ([6c43ebc](https://github.com/Himenon/playwright-coverage-reporter/commit/6c43ebcec2b30a139409b9f78403e30108109d0d))
+* add Japanese README.md for root, packages, and examples with verification guides ([a4049c4](https://github.com/Himenon/playwright-coverage-reporter/commit/a4049c4f20ac80ccaee71cc4520c171cab5d8e2d))
+* keep root README.md user-focused and move development guide to CONTRIBUTING.md ([a8bfd47](https://github.com/Himenon/playwright-coverage-reporter/commit/a8bfd47d6c059678079182b29a6514c6b86a7d6b))
+* translate README.md files to English and add Japanese README.ja.md ([afaf574](https://github.com/Himenon/playwright-coverage-reporter/commit/afaf574a144a5e46718d671e66c6797ec0b9f75f))
+
+
+### Miscellaneous Chores
+
+* set initial release-please version to 0.1.0 ([f260800](https://github.com/Himenon/playwright-coverage-reporter/commit/f2608000736c115683d951cb00527fb0d1758638))
