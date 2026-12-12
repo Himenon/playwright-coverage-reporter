@@ -30,6 +30,7 @@ export class CoverageReporter implements Reporter {
     this.csrStreamPath = join(tempDir, `csr-${shardTag}.jsonl`);
     rmSync(this.csrStreamPath, { force: true });
     rmSync(join(tempDir, '.source-markers'), { recursive: true, force: true });
+    rmSync(join(tempDir, '.map-markers'), { recursive: true, force: true });
     process.env.PWCOV_CSR_STREAM = this.csrStreamPath;
 
     // If server.cdp is configured, spawn `pwcov collect-cdp` in the background so it

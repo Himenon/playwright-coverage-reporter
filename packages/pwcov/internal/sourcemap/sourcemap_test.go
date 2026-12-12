@@ -257,3 +257,115 @@ func TestProjectChunksDoesNotContaminateUncoveredAdjacentRangeAndEnforcesInclude
 		t.Fatalf("expected out-of-include file to be discarded when HasInclude=true")
 	}
 }
+
+func TestV8FunctionCoverageDoesNotMarkUncalledFunctionsCovered(t *testing.T) {
+	// Reproduces Finding #2: uncalledArrow & unusedMethod must remain 0 hits even though
+	// their declaration lines execute in outer module scope.
+	origTS := "export const calledArrow = (n: number) => n + 1;\nexport const uncalledArrow = (n: number) => n - 1;\nexport class Greeter {\n  greet() { return 'hi'; }\n  unusedMethod() { return 'no'; }\n}\n"
+	ir := model.NewCoverageIR("/repo")
+	ir.Files["src/fns.ts"] = astgrid.ScanSource("src/fns.ts", "root", []byte(origTS))
+
+	// Generated JS:
+	// Line 1: const calledArrow = (n) => n + 1;
+	// Line 2: const uncalledArrow = (n) => n - 1;
+	// Line 3: class Greeter {
+	// Line 4:   greet() { return 'hi'; }
+	// Line 5:   unusedMethod() { return 'no'; }
+	// Line 6: }
+	compiledJS := "const calledArrow = (n) => n + 1;\nconst uncalledArrow = (n) => n - 1;\nclass Greeter {\n  greet() { return 'hi'; }\n  unusedMethod() { return 'no'; }\n}\n"
+	rawMap := `{"version":3,"sources":["src/fns.ts"],"mappings":"AAAA;AACA;AACA;AAEA;AACA;AACA"}`
+
+	oi := NewOffsetIndex(compiledJS)
+	cm := merger.NewChunkMerger()
+	cm.AddScript("Desktop Chrome", model.EnvCSR, merger.V8ScriptCoverage{
+		URL:          "http://localhost:3000/plainjs/fns.js",
+		Source:       compiledJS,
+		SourceMapRaw: rawMap,
+		Functions: []merger.V8Function{
+			// Outer module executed once
+			{FunctionName: "", Ranges: []merger.V8Range{{StartOffset: 0, EndOffset: len(compiledJS), Count: 1}}},
+			{FunctionName: "calledArrow", Ranges: []merger.V8Range{{StartOffset: oi.OffsetFor(1, 20), EndOffset: oi.OffsetFor(1, 32), Count: 5}}},
+			{FunctionName: "uncalledArrow", Ranges: []merger.V8Range{{StartOffset: oi.OffsetFor(2, 22), EndOffset: oi.OffsetFor(2, 34), Count: 0}}},
+			{FunctionName: "greet", Ranges: []merger.V8Range{{StartOffset: oi.OffsetFor(4, 2), EndOffset: oi.OffsetFor(4, 26), Count: 3}}},
+			{FunctionName: "unusedMethod", Ranges: []merger.V8Range{{StartOffset: oi.OffsetFor(5, 2), EndOffset: oi.OffsetFor(5, 33), Count: 0}}},
+		},
+	})
+
+	ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{MonorepoRoot: "/repo"})
+
+	fc := ir.Files["src/fns.ts"]
+	countsByName := make(map[string]uint64)
+	for _, fn := range fc.Functions {
+		countsByName[fn.Name] = fn.Counts["Desktop Chrome"].CSR
+	}
+	if countsByName["calledArrow"] != 5 {
+		t.Fatalf("expected calledArrow=5, got %d (%+v)", countsByName["calledArrow"], fc.Functions)
+	}
+	if countsByName["uncalledArrow"] != 0 {
+		t.Fatalf("expected uncalledArrow=0, got %d (%+v)", countsByName["uncalledArrow"], fc.Functions)
+	}
+	if countsByName["greet"] != 3 {
+		t.Fatalf("expected greet=3, got %d (%+v)", countsByName["greet"], fc.Functions)
+	}
+	if countsByName["unusedMethod"] != 0 {
+		t.Fatalf("expected unusedMethod=0, got %d (%+v)", countsByName["unusedMethod"], fc.Functions)
+	}
+}
+
+func TestTrailingMappingAfterUncoveredRangeDoesNotContaminate(t *testing.T) {
+	// Reproduces Finding #3: compiler emits an end-of-token mapping right at the end of an
+	// uncovered 0-count range (`'yes'`), followed by `;` or ` : ` in the outer executed range.
+	compiledJS := "const x = ok ? 'yes' : 'no';\n"
+	// Mappings on line 1:
+	// col 0 -> orig line 1 col 0 (`const x`)
+	// col 15 -> orig line 2 col 2 (`'yes'`, uncovered)
+	// col 20 -> orig line 2 col 7 (trailing end-of-token mapping right at ` : `, which is punctuation/whitespace!)
+	// col 23 -> orig line 3 col 2 (`'no'`, executed)
+	// VLQ: AAAA (0,0,0,0), eACE (+15,0,+1,+2), KAAK (+5,0,0,+5), GACK (+3,0,+1,-5 -> wait use explicit)
+	// Let's construct SourceMap directly via Parse on exact VLQ:
+	// 0->(1,0): AAAA
+	// 15->(2,2): eACE (genCol=+15->15, src=0, origLine=+1->2, origCol=+2->2)
+	// 20->(2,7): KAAK (genCol=+5->20, src=0, origLine=0->2, origCol=+5->7)
+	// 23->(3,2): GACL (genCol=+3->23, src=0, origLine=+1->3, origCol=-5->2)
+	rawMap := `{"version":3,"sources":["src/ternary.ts"],"mappings":"AAAA,eACE,KAAK,GACL"}`
+
+	ir := model.NewCoverageIR("/repo")
+	ir.Files["src/ternary.ts"] = astgrid.ScanSource("src/ternary.ts", "root", []byte("const x = ok\n  ? 'yes'\n  : 'no';\n"))
+
+	cm := merger.NewChunkMerger()
+	cm.AddScript("Desktop Chrome", model.EnvCSR, merger.V8ScriptCoverage{
+		URL:          "http://localhost:3000/plainjs/ternary.js",
+		Source:       compiledJS,
+		SourceMapRaw: rawMap,
+		Functions: []merger.V8Function{{
+			FunctionName: "",
+			Ranges: []merger.V8Range{
+				{StartOffset: 0, EndOffset: len(compiledJS), Count: 1},
+				// Uncovered range covering `'yes'` (offsets 15..20)
+				{StartOffset: 15, EndOffset: 20, Count: 0},
+			},
+		}},
+	})
+
+	ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{MonorepoRoot: "/repo"})
+
+	fc := ir.Files["src/ternary.ts"]
+	if fc.Lines[2]["Desktop Chrome"].CSR != 0 {
+		t.Fatalf("expected uncovered ternary line 2 ('yes') to remain 0, got %+v", fc.Lines[2])
+	}
+	if fc.Lines[3]["Desktop Chrome"].CSR != 1 {
+		t.Fatalf("expected executed ternary line 3 ('no') to be 1, got %+v", fc.Lines[3])
+	}
+}
+
+func TestNormalizeSourcePathWindowsAndCustomWorkspaceRoots(t *testing.T) {
+	got, ok := NormalizeSourcePathWithOptions(`file:///C:/repo/libs/core/src/util.ts`, `C:\repo`, "apps/web", "", []string{"libs/core"})
+	if !ok || got != "libs/core/src/util.ts" {
+		t.Fatalf("expected Windows file URI to normalize to libs/core/src/util.ts, got (%q, %v)", got, ok)
+	}
+
+	got2, ok2 := NormalizeSourcePathWithOptions("libs/core/src/util.ts", "/repo", "apps/web", "", []string{"libs/core"})
+	if !ok2 || got2 != "libs/core/src/util.ts" {
+		t.Fatalf("expected custom workspace root libs/core not to be prefixed with appRoot, got (%q, %v)", got2, ok2)
+	}
+}

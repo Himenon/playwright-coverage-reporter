@@ -155,3 +155,102 @@ export default async function Page({
 		t.Fatalf("expected distinct spans for if/else branch arms, got arm0=%+v arm1=%+v", arm0, arm1)
 	}
 }
+
+func TestScanSourceOptionalParamNotTernaryAndDetectsClassMethods(t *testing.T) {
+	// Reproduces Findings #2 and #9:
+	// - `a?: number` must NOT register ternary branches
+	// - class methods `greet` and `unusedMethod` must be detected
+	src := `export function withOptional(a?: number): number {
+  return a ?? 0;
+}
+
+export class Greeter {
+  greet(name: string): string {
+    return "こんにちは " + name || "anon";
+  }
+  unusedMethod(): string {
+    return "unused";
+  }
+}
+`
+	fc := ScanSource("src/greeter.ts", "root", []byte(src))
+
+	// Line 1 (`withOptional(a?: number)`) must have 0 branches.
+	for _, br := range fc.Branches {
+		if br.StartLine == 1 {
+			t.Fatalf("optional parameter `a?: number` on line 1 must not be treated as a ternary branch: %+v", br)
+		}
+	}
+
+	// Verify class methods are detected alongside function declaration.
+	names := make(map[string]bool)
+	for _, fn := range fc.Functions {
+		names[fn.Name] = true
+	}
+	for _, want := range []string{"withOptional", "greet", "unusedMethod"} {
+		if !names[want] {
+			t.Fatalf("expected function/method %q to be detected, got %+v", want, fc.Functions)
+		}
+	}
+
+	// Verify line 7 `||` branch Arm 0 (left) is before `||` and Arm 1 (right) is after `||` in UTF-16 columns.
+	foundLogical := false
+	for _, br := range fc.Branches {
+		if br.StartLine == 7 && br.Arm == 0 {
+			foundLogical = true
+			// `    return "こんにちは " + name || "anon";` -> `||` starts at UTF-16 col 27 (NOT UTF-8 byte 37!)
+			if br.EndCol != 27 {
+				t.Fatalf("expected UTF-16 EndCol=27 for logical || left arm on Japanese line, got %d", br.EndCol)
+			}
+		}
+	}
+	if !foundLogical {
+		t.Fatalf("expected logical || branch on line 7, got %+v", fc.Branches)
+	}
+}
+
+func TestScanWorkspaceKeepsDefaultTestExcludesAndAllowsNestedBuildDir(t *testing.T) {
+	// Reproduces Findings #4 and #5:
+	// - Adding `exclude: ['**/__mocks__/**']` must NOT stop excluding `*.test.ts`
+	// - `src/build/thing.ts` must NOT be skipped, while root `build/out.ts` IS skipped
+	tmp := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(tmp, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("package.json", `{"name":"demo"}`)
+	write("src/main.ts", "export const x = 1;\n")
+	write("src/main.test.ts", "export const t = 1;\n")
+	write("src/__mocks__/m.ts", "export const m = 1;\n")
+	write("src/build/thing.ts", "export const b = 1;\n")
+	write("build/generated.ts", "export const g = 1;\n")
+
+	res, err := workspace.Discover(tmp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := ScanWorkspace(tmp, res, ScanOptions{
+		Include: []string{"src/**/*.ts"},
+		Exclude: []string{"**/__mocks__/**"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := files["src/main.test.ts"]; ok {
+		t.Fatalf("expected src/main.test.ts to stay excluded by default even when Exclude is set")
+	}
+	if _, ok := files["src/build/thing.ts"]; !ok {
+		t.Fatalf("expected nested src/build/thing.ts to be scanned, got %+v", files)
+	}
+	if _, ok := files["build/generated.ts"]; ok {
+		t.Fatalf("expected root build/generated.ts to be skipped")
+	}
+}

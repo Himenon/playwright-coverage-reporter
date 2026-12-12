@@ -63,23 +63,27 @@ test('renders home page', async ({ page }) => {
 });
 ```
 
-If you create custom `BrowserContext` / `Page` instances in your own fixtures (e.g., authenticated user contexts), attach coverage with `startCoverage` / `stopCoverage` (or `startContextCoverage`) **before** closing the context:
+If you create custom `BrowserContext` / `Page` instances in your own fixtures (e.g., authenticated user contexts), call `await startCoverage(page)` immediately after `newPage()` (or use `await handle.newPage()` from `startContextCoverage(context)`) **before** `page.goto()`, and call `stopCoverage` / `handle.stop(testInfo)` **before** closing the context:
 
 ```ts
-import { test as base } from '@playwright/test';
+import { test as base, type Page } from '@playwright/test';
 import { startCoverage, stopCoverage } from '@himenon/playwright-coverage-reporter';
 
 export const test = base.extend<{ authedPage: Page }>({
   authedPage: async ({ browser }, use, testInfo) => {
     const context = await browser.newContext({ storageState: 'auth.json' });
     const page = await context.newPage();
-    const handle = await startCoverage(page);
+    const handle = await startCoverage(page); // Await BEFORE page.goto()
     await use(page);
     await stopCoverage(handle, testInfo); // Must run BEFORE context.close()
     await context.close();
   },
 });
 ```
+
+- **Default Excludes**: `*.test.*`, `*.spec.*`, `*.stories.*` (plus `node_modules`, `.next`, `.git`, `.pwcov`, `playwright-report`, `test-results`, and package-root `dist`/`build`/`coverage`) are excluded by default even when custom `exclude` patterns are set. Pass `useDefaultExcludes: false` to disable default test/story exclusions.
+- **External SourceMaps (non-Next.js / Vite / Static Servers)**: External `.map` files referenced via `//# sourceMappingURL=...` are fetched automatically during CSR collection (deduplicated once per chunk), or can be mapped to local disk via `staticDirs: { '/assets/': 'dist/assets' }`.
+- **Empty Coverage Diagnostics**: `pwcov finalize` prints a diagnostic summary (`scripts`, `chunks`, `hits`) to stderr and warns if zero hits were recorded. Set `failOnEmpty: true` to fail CI on empty coverage.
 
 > **Note on `NODE_V8_COVERAGE` (Server-side coverage):** Node.js flushes `NODE_V8_COVERAGE` JSON files on graceful process exit (`SIGTERM`), not `SIGKILL`. If you manage your server outside Playwright's `webServer`, send `SIGTERM` and wait for the server process to exit in Playwright's `globalTeardown` (which runs before the reporter's `onEnd`).
 

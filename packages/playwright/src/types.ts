@@ -23,6 +23,10 @@ export interface CoverageReporterOptions {
   include?: string[];
   /** Glob patterns of source files to exclude */
   exclude?: string[];
+  /** Whether to apply default test/story file excludes (*.test.*, *.spec.*, *.stories.*) even when `exclude` is provided (default: true) */
+  useDefaultExcludes?: boolean;
+  /** Map URL path prefixes to local disk directories for external .map lookup (e.g. { "/assets/": "dist/assets" }) */
+  staticDirs?: Record<string, string>;
   /** Next.js / Node.js server-side (SSR/ISR) coverage options */
   server?: ServerCoverageOptions;
   /** Output directory for final reports (default: "./coverage") */
@@ -33,8 +37,16 @@ export interface CoverageReporterOptions {
   reports?: ReportFormat[];
   /** Append Markdown summary to $GITHUB_STEP_SUMMARY when running in GitHub Actions */
   githubSummary?: boolean;
-  /** Minimum line coverage percentage threshold (0 = disabled) */
+  /** Fail with non-zero exit code if zero coverage scripts/hits were recorded */
+  failOnEmpty?: boolean;
+  /** Print verbose diagnostic details during finalize */
+  verbose?: boolean;
+  /** Minimum line coverage percentage threshold (0 = disabled, ignored during sharded runs) */
   thresholdLines?: number;
+  /** Minimum function coverage percentage threshold (0 = disabled, ignored during sharded runs) */
+  thresholdFunctions?: number;
+  /** Minimum branch coverage percentage threshold (0 = disabled, ignored during sharded runs) */
+  thresholdBranches?: number;
   /** Explicit path to the pwcov Go binary */
   binaryPath?: string;
 }
@@ -58,6 +70,7 @@ export interface V8ScriptCoverage {
   source?: string;
   sourceHash?: string;
   sourceMapUrl?: string;
+  sourceMapRaw?: string;
 }
 
 export interface StreamRecord {

@@ -85,6 +85,14 @@ export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
   if (options.exclude && options.exclude.length > 0) {
     args.push('--exclude', options.exclude.join(','));
   }
+  if (options.useDefaultExcludes === false) {
+    args.push('--no-default-excludes');
+  }
+  if (options.staticDirs) {
+    for (const [urlPrefix, diskDir] of Object.entries(options.staticDirs)) {
+      args.push('--static-dir', `${urlPrefix}=${diskDir}`);
+    }
+  }
   if (csrStreamPath) {
     args.push('--csr-stream', csrStreamPath);
   }
@@ -118,9 +126,21 @@ export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
     if (options.githubSummary) {
       args.push('--github-summary');
     }
+    if (options.thresholdLines && options.thresholdLines > 0) {
+      args.push('--threshold-lines', String(options.thresholdLines));
+    }
+    if (options.thresholdFunctions && options.thresholdFunctions > 0) {
+      args.push('--threshold-functions', String(options.thresholdFunctions));
+    }
+    if (options.thresholdBranches && options.thresholdBranches > 0) {
+      args.push('--threshold-branches', String(options.thresholdBranches));
+    }
   }
-  if (options.thresholdLines && options.thresholdLines > 0) {
-    args.push('--threshold-lines', String(options.thresholdLines));
+  if (options.failOnEmpty) {
+    args.push('--fail-on-empty');
+  }
+  if (options.verbose) {
+    args.push('--verbose');
   }
   return args;
 }

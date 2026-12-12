@@ -274,24 +274,35 @@ func (sm *SourceMap) sourceAt(idx int) string {
 // OffsetIndex maps UTF-16 code unit offsets (matching V8 and SourceMap v3)
 // in a generated script to 1-based line and 0-based UTF-16 column.
 type OffsetIndex struct {
-	lineStarts []int
+	lineStarts  []int
+	totalLength int
+	utf16ToByte []int // optional: maps UTF-16 offset -> UTF-8 byte offset in src when built from src
 }
 
 // NewOffsetIndex builds a UTF-16 line-start offset index for a script source string.
 func NewOffsetIndex(src string) *OffsetIndex {
 	starts := []int{0}
+	utf16ToByte := make([]int, 0, len(src)+1)
 	utf16Offset := 0
-	for _, r := range src {
+	for byteIdx, r := range src {
 		if r == '\n' {
+			utf16ToByte = append(utf16ToByte, byteIdx)
 			utf16Offset++
 			starts = append(starts, utf16Offset)
 		} else if r > 0xFFFF {
+			utf16ToByte = append(utf16ToByte, byteIdx, byteIdx)
 			utf16Offset += 2
 		} else {
+			utf16ToByte = append(utf16ToByte, byteIdx)
 			utf16Offset++
 		}
 	}
-	return &OffsetIndex{lineStarts: starts}
+	utf16ToByte = append(utf16ToByte, len(src))
+	return &OffsetIndex{
+		lineStarts:  starts,
+		totalLength: utf16Offset,
+		utf16ToByte: utf16ToByte,
+	}
 }
 
 // NewOffsetIndexFromLineLengths builds a UTF-16 OffsetIndex from Node.js NODE_V8_COVERAGE
@@ -306,7 +317,7 @@ func NewOffsetIndexFromLineLengths(lineLengths []int) *OffsetIndex {
 		starts = append(starts, offset)
 		offset += l + 1
 	}
-	return &OffsetIndex{lineStarts: starts}
+	return &OffsetIndex{lineStarts: starts, totalLength: offset}
 }
 
 // PositionFor converts a 0-based UTF-16 offset to (1-based line, 0-based UTF-16 column).
@@ -341,6 +352,58 @@ func (oi *OffsetIndex) OffsetFor(genLine, genCol int) int {
 	return oi.lineStarts[lineIdx] + genCol
 }
 
+// LineEndOffset returns the exclusive UTF-16 end offset of genLine (excluding trailing newline).
+func (oi *OffsetIndex) LineEndOffset(genLine int) int {
+	if len(oi.lineStarts) == 0 {
+		return oi.totalLength
+	}
+	nextIdx := genLine // 1-based genLine equals 0-based index of next line
+	if nextIdx < len(oi.lineStarts) {
+		end := oi.lineStarts[nextIdx] - 1
+		if end < oi.lineStarts[genLine-1] {
+			return oi.lineStarts[genLine-1]
+		}
+		return end
+	}
+	return oi.totalLength
+}
+
+func (oi *OffsetIndex) sliceSource(src string, startUTF16, endUTF16 int) string {
+	if src == "" || len(oi.utf16ToByte) == 0 {
+		return ""
+	}
+	if startUTF16 < 0 {
+		startUTF16 = 0
+	}
+	if endUTF16 > len(oi.utf16ToByte)-1 {
+		endUTF16 = len(oi.utf16ToByte) - 1
+	}
+	if startUTF16 >= endUTF16 {
+		return ""
+	}
+	bStart := oi.utf16ToByte[startUTF16]
+	bEnd := oi.utf16ToByte[endUTF16]
+	if bStart < 0 || bEnd > len(src) || bStart >= bEnd {
+		return ""
+	}
+	return src[bStart:bEnd]
+}
+
+func isTrailingPunctuationOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '\r', '\n', ';', ',', ')', '}', ']', ':':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func isIgnoredScriptURL(rawURL string) bool {
 	s := strings.ToLower(strings.TrimSpace(rawURL))
 	if s == "" {
@@ -359,15 +422,62 @@ func isIgnoredScriptURL(rawURL string) bool {
 	return false
 }
 
+func isWindowsDrivePath(s string) bool {
+	if len(s) < 3 {
+		return false
+	}
+	c := s[0]
+	isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+	return isAlpha && s[1] == ':' && (s[2] == '/' || s[2] == '\\')
+}
+
+func isAbsFilePath(s string) bool {
+	return strings.HasPrefix(s, "/") || isWindowsDrivePath(s)
+}
+
+func relPathCrossPlatform(root, target string) (string, bool) {
+	normRoot := strings.TrimSuffix(strings.ReplaceAll(root, "\\", "/"), "/")
+	normTarget := strings.ReplaceAll(target, "\\", "/")
+	if normRoot == "" {
+		return "", false
+	}
+	// Handle Windows drive letter case-insensitivity (e.g. C:/repo vs c:/repo/src/a.ts).
+	if isWindowsDrivePath(normRoot) && isWindowsDrivePath(normTarget) {
+		if strings.EqualFold(normRoot[:2], normTarget[:2]) {
+			normRoot = strings.ToLower(normRoot[:2]) + normRoot[2:]
+			normTarget = strings.ToLower(normTarget[:2]) + normTarget[2:]
+		} else {
+			return "", false
+		}
+	}
+	if normTarget == normRoot {
+		return "", false
+	}
+	if strings.HasPrefix(normTarget, normRoot+"/") {
+		rel := strings.TrimPrefix(normTarget, normRoot+"/")
+		rel = path.Clean(rel)
+		if rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
+			return "", false
+		}
+		return rel, true
+	}
+	return "", false
+}
+
 // NormalizeSourcePath converts Webpack, Turbopack, file://, or relative source paths
 // into a canonical Monorepo root-relative POSIX path. Returns ("", false) for excluded/internal files.
 func NormalizeSourcePath(rawSource, monorepoRoot, appRoot string) (string, bool) {
-	return NormalizeSourcePathWithMapDir(rawSource, monorepoRoot, appRoot, "")
+	return NormalizeSourcePathWithOptions(rawSource, monorepoRoot, appRoot, "", nil)
 }
 
 // NormalizeSourcePathWithMapDir resolves rawSource into a Monorepo root-relative POSIX path,
 // using mapDir as the base directory for non-virtual relative paths (e.g. ../../src/... in disk .map files).
 func NormalizeSourcePathWithMapDir(rawSource, monorepoRoot, appRoot, mapDir string) (string, bool) {
+	return NormalizeSourcePathWithOptions(rawSource, monorepoRoot, appRoot, mapDir, nil)
+}
+
+// NormalizeSourcePathWithOptions resolves rawSource using mapDir and discovered workspace root prefixes.
+func NormalizeSourcePathWithOptions(rawSource, monorepoRoot, appRoot, mapDir string, workspaceRoots []string) (string, bool) {
 	s := strings.TrimSpace(rawSource)
 	if s == "" {
 		return "", false
@@ -388,6 +498,7 @@ func NormalizeSourcePathWithMapDir(rawSource, monorepoRoot, appRoot, mapDir stri
 		strings.Contains(lower, "turbopack:///[turbopack]") ||
 		strings.Contains(lower, "__nextjs_") ||
 		strings.Contains(lower, "/node_modules/") ||
+		strings.Contains(lower, "\\node_modules\\") ||
 		strings.HasPrefix(lower, "node_modules/") ||
 		strings.HasPrefix(lower, "node:") ||
 		strings.HasPrefix(lower, "internal/") ||
@@ -424,36 +535,52 @@ func NormalizeSourcePathWithMapDir(rawSource, monorepoRoot, appRoot, mapDir stri
 		} else {
 			s = strings.TrimPrefix(s, "file://")
 		}
+		// Unwrap Windows file:///C:/... -> C:/...
+		if len(s) >= 4 && s[0] == '/' && isWindowsDrivePath(s[1:]) {
+			s = s[1:]
+		}
 	}
 
-	s = filepath.ToSlash(s)
+	s = strings.ReplaceAll(s, "\\", "/")
 	if s == "" || strings.Contains(s, "node_modules/") || strings.HasPrefix(s, ".next/") || strings.Contains(s, "/.next/") {
 		return "", false
 	}
 
 	// For non-virtual relative paths inside a disk .map file, resolve relative to the .map directory first.
-	if !fromVirtualScheme && mapDir != "" && !strings.HasPrefix(s, "/") {
-		absResolved := filepath.Clean(filepath.Join(mapDir, filepath.FromSlash(s)))
-		s = filepath.ToSlash(absResolved)
+	if !fromVirtualScheme && mapDir != "" && !isAbsFilePath(s) {
+		normMapDir := strings.ReplaceAll(mapDir, "\\", "/")
+		if isWindowsDrivePath(normMapDir) {
+			s = normMapDir[:2] + path.Clean(normMapDir[2:]+"/"+s)
+		} else {
+			s = path.Clean(normMapDir + "/" + s)
+		}
 		if strings.Contains(s, "/node_modules/") || strings.HasPrefix(s, "node_modules/") {
 			return "", false
 		}
 	}
 
-	// If absolute filesystem path, make relative to monorepoRoot.
-	if strings.HasPrefix(s, "/") && monorepoRoot != "" {
-		absRoot := filepath.ToSlash(monorepoRoot)
-		if rel, err := filepath.Rel(absRoot, s); err == nil && !strings.HasPrefix(rel, "..") {
-			s = filepath.ToSlash(rel)
-		} else {
+	// If absolute filesystem path (POSIX or Windows drive letter), make relative to monorepoRoot.
+	if isAbsFilePath(s) && monorepoRoot != "" {
+		rel, ok := relPathCrossPlatform(monorepoRoot, s)
+		if !ok {
 			return "", false
 		}
+		s = rel
 	} else if appRoot != "" && appRoot != "." {
-		// Resolve relative paths (like ./src/app/page.tsx or ../../packages/ui/src/Button.tsx) against appRoot.
-		normApp := strings.Trim(filepath.ToSlash(appRoot), "/")
-		// If path already starts with appRoot or another known monorepo path without leading ./ or .., keep it;
-		// otherwise join with appRoot and clean.
-		if strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") || (!strings.HasPrefix(s, normApp+"/") && !strings.HasPrefix(s, "apps/") && !strings.HasPrefix(s, "packages/")) {
+		normApp := strings.Trim(strings.ReplaceAll(appRoot, "\\", "/"), "/")
+		alreadyRootRelative := strings.HasPrefix(s, normApp+"/") ||
+			strings.HasPrefix(s, "apps/") ||
+			strings.HasPrefix(s, "packages/")
+		if !alreadyRootRelative {
+			for _, wr := range workspaceRoots {
+				normWR := strings.Trim(strings.ReplaceAll(wr, "\\", "/"), "/")
+				if normWR != "" && normWR != "." && strings.HasPrefix(s, normWR+"/") {
+					alreadyRootRelative = true
+					break
+				}
+			}
+		}
+		if strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") || !alreadyRootRelative {
 			s = path.Clean(normApp + "/" + s)
 		} else {
 			s = path.Clean(s)
@@ -472,10 +599,24 @@ func NormalizeSourcePathWithMapDir(rawSource, monorepoRoot, appRoot, mapDir stri
 // ProjectOptions configures parallel SourceMap resolution and Canonical Source Grid projection.
 type ProjectOptions struct {
 	MonorepoRoot string
-	AppRoot      string // e.g. "apps/web" (used to resolve webpack://_N_E/./src/... paths)
-	BuildDir     string // e.g. "/repo/apps/web/.next" for local .map resolution
-	HasInclude   bool   // When true, hits for files not present in ir.Files (ScanWorkspace) are discarded
+	AppRoot      string            // e.g. "apps/web" (used to resolve webpack://_N_E/./src/... paths)
+	BuildDir     string            // e.g. "/repo/apps/web/.next" for local .map resolution
+	StaticDirs   map[string]string // Optional URL prefix -> disk dir map (e.g. "/assets/" -> "dist/assets")
+	HasInclude   bool              // When true, hits for files not present in ir.Files (ScanWorkspace) are discarded
 	Workers      int
+}
+
+// ProjectStats reports diagnostic counts from SourceMap resolution and projection.
+type ProjectStats struct {
+	ChunksTotal                int
+	ChunksWithMap              int
+	ChunksWithoutMap           int
+	UnresolvedURLs             []string
+	DroppedOutOfInclude        int
+	DroppedOutOfIncludeSamples []string
+	DroppedUnnormalized        int
+	LineHitsProjected          int
+	FunctionHitsProjected      int
 }
 
 func hasPositiveCount(pc model.ProjectCounts) bool {
@@ -512,9 +653,10 @@ func findContainingSegment(segments []merger.AtomicRange, offset int) (merger.At
 
 // ProjectChunks resolves each unique MergedChunk ONCE in parallel and projects its
 // per-PlaywrightProject CSR/SSR execution counts onto the Canonical Source Grid in ir.
-func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *workspace.Resolver, opts ProjectOptions) {
+func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *workspace.Resolver, opts ProjectOptions) ProjectStats {
+	var stats ProjectStats
 	if len(chunks) == 0 {
-		return
+		return stats
 	}
 
 	workers := opts.Workers
@@ -532,6 +674,15 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		}
 	}
 
+	var workspaceRoots []string
+	if res != nil {
+		for _, wp := range res.Projects {
+			if wp.Root != "" && wp.Root != "." {
+				workspaceRoots = append(workspaceRoots, wp.Root)
+			}
+		}
+	}
+
 	type lineHit struct {
 		path   string
 		line   int
@@ -543,6 +694,14 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		col    int
 		counts model.ProjectCounts
 	}
+	type funcHit struct {
+		path      string
+		name      string
+		startLine int
+		startCol  int
+		endLine   int
+		counts    model.ProjectCounts
+	}
 
 	jobs := make(chan *merger.MergedChunk, len(chunks))
 	for _, c := range chunks {
@@ -551,10 +710,16 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 	close(jobs)
 
 	var (
-		mu       sync.Mutex
-		wg       sync.WaitGroup
-		allLines []lineHit
-		allCols  []colHit
+		mu             sync.Mutex
+		wg             sync.WaitGroup
+		allLines       []lineHit
+		allCols        []colHit
+		allFuncs       []funcHit
+		unresolvedSet  = make(map[string]bool)
+		chunksTotal    int
+		chunksWithMap  int
+		chunksNoMap    int
+		droppedUnnorm  int
 	)
 
 	for i := 0; i < workers; i++ {
@@ -563,11 +728,18 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 			defer wg.Done()
 			var localLines []lineHit
 			var localCols []colHit
+			var localFuncs []funcHit
+			localTotal := 0
+			localWithMap := 0
+			localNoMap := 0
+			localUnnorm := 0
+			var localUnresolved []string
 
 			for chunk := range jobs {
 				if isIgnoredScriptURL(chunk.URL) || len(chunk.Segments) == 0 {
 					continue
 				}
+				localTotal++
 				sm, scriptSrc, mapDir := resolveChunkSourceMapAndSource(chunk, opts)
 				var oi *OffsetIndex
 				if scriptSrc != "" {
@@ -577,8 +749,10 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 				}
 
 				if sm == nil {
+					localNoMap++
+					localUnresolved = append(localUnresolved, chunk.URL)
 					// Fallback: if chunk URL directly maps to a workspace source file without sourcemap.
-					if norm, ok := NormalizeSourcePathWithMapDir(chunk.URL, opts.MonorepoRoot, opts.AppRoot, ""); ok && oi != nil {
+					if norm, ok := NormalizeSourcePathWithOptions(chunk.URL, opts.MonorepoRoot, opts.AppRoot, "", workspaceRoots); ok && oi != nil {
 						lineMax := make(map[int]model.ProjectCounts)
 						for _, seg := range chunk.Segments {
 							if !hasPositiveCount(seg.Counts) {
@@ -597,17 +771,27 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 						for l, cnt := range lineMax {
 							localLines = append(localLines, lineHit{path: norm, line: l, counts: cnt})
 						}
+						for _, fn := range chunk.Functions {
+							sl, sc := oi.PositionFor(fn.StartOffset)
+							el, _ := oi.PositionFor(max(fn.StartOffset, fn.EndOffset-1))
+							localFuncs = append(localFuncs, funcHit{
+								path:      norm,
+								name:      fn.FunctionName,
+								startLine: sl,
+								startCol:  sc,
+								endLine:   el,
+								counts:    fn.Counts,
+							})
+						}
 					}
 					continue
 				}
 
+				localWithMap++
 				if oi == nil {
 					continue
 				}
 
-				// Mapping-centric lookup: each decoded mapping (genLine, genCol) belongs to AT MOST ONE
-				// disjoint V8 AtomicRange. This prevents 0-count uncovered branches from being contaminated
-				// by adjacent executed ranges.
 				type fileLineKey struct {
 					path string
 					line int
@@ -620,36 +804,79 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 				chunkLineMax := make(map[fileLineKey]model.ProjectCounts)
 				chunkColMax := make(map[fileColKey]model.ProjectCounts)
 
+				// Span-based mapping lookup: treat each decoded mapping as [mStart, mEnd) up to the next
+				// mapping (or end of line). Only attribute counts from V8 segments with overlap >= 1, and
+				// skip trailing punctuation/whitespace mappings right after a 0-count uncovered segment.
 				for lineIdx, segs := range sm.Lines {
 					if len(segs) == 0 {
 						continue
 					}
 					genLine := lineIdx + 1
-					for _, m := range segs {
+					lineEnd := oi.LineEndOffset(genLine)
+					for k, m := range segs {
 						if m.SrcIdx < 0 || m.SrcIdx >= len(sm.Sources) {
 							continue
 						}
-						genOffset := oi.OffsetFor(genLine, m.GenCol)
-						seg, ok := findContainingSegment(chunk.Segments, genOffset)
-						if !ok || !hasPositiveCount(seg.Counts) {
+						mStart := oi.OffsetFor(genLine, m.GenCol)
+						mEnd := lineEnd
+						if k+1 < len(segs) {
+							mEnd = oi.OffsetFor(genLine, segs[k+1].GenCol)
+						}
+						if mEnd <= mStart {
 							continue
 						}
+
+						// Trailing-mapping guard: if this span is only whitespace/punctuation right after
+						// an uncovered (count=0) V8 range, it is a compiler end-of-token marker, not an
+						// executed expression.
+						if mStart > 0 && scriptSrc != "" {
+							if prevSeg, prevOK := findContainingSegment(chunk.Segments, mStart-1); prevOK && !hasPositiveCount(prevSeg.Counts) {
+								if isTrailingPunctuationOnly(oi.sliceSource(scriptSrc, mStart, mEnd)) {
+									continue
+								}
+							}
+						}
+
+						// Find all V8 segments overlapping [mStart, mEnd) with length >= 1.
+						segIdx := sort.Search(len(chunk.Segments), func(i int) bool {
+							return chunk.Segments[i].EndOffset > mStart
+						})
+						var spanCounts model.ProjectCounts
+						for ; segIdx < len(chunk.Segments); segIdx++ {
+							seg := chunk.Segments[segIdx]
+							if seg.StartOffset >= mEnd {
+								break
+							}
+							overlap := min(mEnd, seg.EndOffset) - max(mStart, seg.StartOffset)
+							if overlap < 1 || !hasPositiveCount(seg.Counts) {
+								continue
+							}
+							if spanCounts == nil {
+								spanCounts = model.ProjectCounts{}
+							}
+							mergeMaxCounts(spanCounts, seg.Counts)
+						}
+						if spanCounts == nil {
+							continue
+						}
+
 						origSrc := sm.sourceAt(m.SrcIdx)
-						normPath, valid := NormalizeSourcePathWithMapDir(origSrc, opts.MonorepoRoot, opts.AppRoot, mapDir)
+						normPath, valid := NormalizeSourcePathWithOptions(origSrc, opts.MonorepoRoot, opts.AppRoot, mapDir, workspaceRoots)
 						if !valid {
+							localUnnorm++
 							continue
 						}
 						lk := fileLineKey{path: normPath, line: m.OrigLine}
 						if chunkLineMax[lk] == nil {
 							chunkLineMax[lk] = model.ProjectCounts{}
 						}
-						mergeMaxCounts(chunkLineMax[lk], seg.Counts)
+						mergeMaxCounts(chunkLineMax[lk], spanCounts)
 
 						ck := fileColKey{path: normPath, line: m.OrigLine, col: m.OrigCol}
 						if chunkColMax[ck] == nil {
 							chunkColMax[ck] = model.ProjectCounts{}
 						}
-						mergeMaxCounts(chunkColMax[ck], seg.Counts)
+						mergeMaxCounts(chunkColMax[ck], spanCounts)
 					}
 				}
 
@@ -659,17 +886,61 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 				for ck, cnt := range chunkColMax {
 					localCols = append(localCols, colHit{path: ck.path, line: ck.line, col: ck.col, counts: cnt})
 				}
+
+				// Project V8 FunctionCoverage directly using ranges[0] counts (never from outer line hits).
+				for _, fn := range chunk.Functions {
+					genLine, genCol := oi.PositionFor(fn.StartOffset)
+					origSrc, origLine, origCol, ok := sm.OriginalPositionFor(genLine, genCol)
+					if !ok {
+						continue
+					}
+					normPath, valid := NormalizeSourcePathWithOptions(origSrc, opts.MonorepoRoot, opts.AppRoot, mapDir, workspaceRoots)
+					if !valid {
+						continue
+					}
+					endLine := origLine
+					endGenLine, endGenCol := oi.PositionFor(max(fn.StartOffset, fn.EndOffset-1))
+					if endSrc, eLine, _, eOK := sm.OriginalPositionFor(endGenLine, endGenCol); eOK && endSrc == origSrc && eLine >= origLine {
+						endLine = eLine
+					}
+					localFuncs = append(localFuncs, funcHit{
+						path:      normPath,
+						name:      fn.FunctionName,
+						startLine: origLine,
+						startCol:  origCol,
+						endLine:   endLine,
+						counts:    fn.Counts,
+					})
+				}
 			}
 
-			if len(localLines) > 0 || len(localCols) > 0 {
-				mu.Lock()
-				allLines = append(allLines, localLines...)
-				allCols = append(allCols, localCols...)
-				mu.Unlock()
+			mu.Lock()
+			chunksTotal += localTotal
+			chunksWithMap += localWithMap
+			chunksNoMap += localNoMap
+			droppedUnnorm += localUnnorm
+			for _, u := range localUnresolved {
+				unresolvedSet[u] = true
 			}
+			allLines = append(allLines, localLines...)
+			allCols = append(allCols, localCols...)
+			allFuncs = append(allFuncs, localFuncs...)
+			mu.Unlock()
 		}()
 	}
 	wg.Wait()
+
+	stats.ChunksTotal = chunksTotal
+	stats.ChunksWithMap = chunksWithMap
+	stats.ChunksWithoutMap = chunksNoMap
+	stats.DroppedUnnormalized = droppedUnnorm
+	for u := range unresolvedSet {
+		stats.UnresolvedURLs = append(stats.UnresolvedURLs, u)
+	}
+	sort.Strings(stats.UnresolvedURLs)
+	if len(stats.UnresolvedURLs) > 10 {
+		stats.UnresolvedURLs = stats.UnresolvedURLs[:10]
+	}
 
 	// Cache filesystem existence checks when MonorepoRoot exists on disk.
 	existsCache := make(map[string]bool)
@@ -685,11 +956,13 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		return err == nil
 	}
 
+	droppedIncludeSet := make(map[string]bool)
 	resolveFileCoverage := func(relPath string) *model.FileCoverage {
 		if fc, exists := ir.Files[relPath]; exists {
 			return fc
 		}
 		if opts.HasInclude {
+			droppedIncludeSet[relPath] = true
 			return nil
 		}
 		if !fileExistsOnDisk(relPath) {
@@ -725,16 +998,51 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 			fc.Lines[h.line] = model.ProjectCounts{}
 		}
 		fc.Lines[h.line].Merge(h.counts)
+		stats.LineHitsProjected++
+	}
 
-		// Project hits onto enclosing Functions.
+	// Project V8 FunctionCoverage directly onto fc.Functions.
+	// Matches existing scanned functions by (StartLine, Name) or adds V8-discovered functions
+	// (such as class methods / getters / constructors) with their exact V8 call counts.
+	for _, fh := range allFuncs {
+		fc := resolveFileCoverage(fh.path)
+		if fc == nil {
+			continue
+		}
+		for proj := range fh.counts {
+			ir.RegisterPlaywrightProject(proj)
+		}
+
+		matched := false
 		for i := range fc.Functions {
 			fn := &fc.Functions[i]
-			if h.line >= fn.StartLine && h.line <= fn.EndLine {
+			if fn.StartLine == fh.startLine && (fn.Name == fh.name || fn.Name == "<anonymous>" || fn.Name == "<arrow>" || fh.name == "<anonymous>") {
+				if fn.Name == "<anonymous>" || fn.Name == "<arrow>" {
+					if fh.name != "" && fh.name != "<anonymous>" {
+						fn.Name = fh.name
+					}
+				}
 				if fn.Counts == nil {
 					fn.Counts = model.ProjectCounts{}
 				}
-				fn.Counts.Merge(h.counts)
+				fn.Counts.Merge(fh.counts)
+				matched = true
+				break
 			}
+		}
+		if !matched {
+			counts := model.ProjectCounts{}
+			counts.Merge(fh.counts)
+			fc.Functions = append(fc.Functions, model.FunctionCoverage{
+				Name:      fh.name,
+				StartLine: fh.startLine,
+				StartCol:  fh.startCol,
+				EndLine:   fh.endLine,
+				Counts:    counts,
+			})
+		}
+		if hasPositiveCount(fh.counts) {
+			stats.FunctionHitsProjected++
 		}
 	}
 
@@ -761,12 +1069,23 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 			br.Counts.Merge(h.counts)
 		}
 	}
+
+	stats.DroppedOutOfInclude = len(droppedIncludeSet)
+	for p := range droppedIncludeSet {
+		stats.DroppedOutOfIncludeSamples = append(stats.DroppedOutOfIncludeSamples, p)
+	}
+	sort.Strings(stats.DroppedOutOfIncludeSamples)
+	if len(stats.DroppedOutOfIncludeSamples) > 10 {
+		stats.DroppedOutOfIncludeSamples = stats.DroppedOutOfIncludeSamples[:10]
+	}
+
+	return stats
 }
 
 func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptions) (*SourceMap, string, string) {
 	scriptSrc := chunk.Source
 	if scriptSrc == "" {
-		scriptSrc = tryReadLocalScript(chunk.URL, opts.BuildDir)
+		scriptSrc = tryReadLocalScript(chunk.URL, opts.BuildDir, opts.StaticDirs)
 	}
 
 	if chunk.SourceMapRaw != "" {
@@ -774,9 +1093,13 @@ func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptio
 			mapDir := ""
 			if strings.HasPrefix(chunk.URL, "file://") {
 				if u, uErr := url.Parse(chunk.URL); uErr == nil {
-					mapDir = filepath.Dir(u.Path)
+					p := u.Path
+					if len(p) >= 4 && p[0] == '/' && isWindowsDrivePath(p[1:]) {
+						p = p[1:]
+					}
+					mapDir = filepath.Dir(p)
 				}
-			} else if filepath.IsAbs(chunk.URL) {
+			} else if isAbsFilePath(chunk.URL) {
 				mapDir = filepath.Dir(chunk.URL)
 			}
 			return sm, scriptSrc, mapDir
@@ -799,8 +1122,8 @@ func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptio
 		}
 	}
 
-	// 2. Local disk .map lookup (Next.js .next/static & .next/server)
-	if data, mapPath := tryReadLocalSourceMap(chunk.URL, mapURL, opts.BuildDir); len(data) > 0 {
+	// 2. Local disk .map lookup (Next.js .next/static & .next/server, or configured StaticDirs)
+	if data, mapPath := tryReadLocalSourceMap(chunk.URL, mapURL, opts.BuildDir, opts.StaticDirs); len(data) > 0 {
 		if sm, err := Parse(data); err == nil {
 			return sm, scriptSrc, filepath.Dir(mapPath)
 		}
@@ -826,8 +1149,8 @@ func extractSourceMappingURL(src string) string {
 	return strings.TrimSpace(rest)
 }
 
-func tryReadLocalScript(scriptURL, buildDir string) string {
-	candidates := localScriptCandidates(scriptURL, buildDir)
+func tryReadLocalScript(scriptURL, buildDir string, staticDirs map[string]string) string {
+	candidates := localScriptCandidates(scriptURL, buildDir, staticDirs)
 	for _, p := range candidates {
 		if data, err := os.ReadFile(p); err == nil {
 			return string(data)
@@ -836,9 +1159,9 @@ func tryReadLocalScript(scriptURL, buildDir string) string {
 	return ""
 }
 
-func tryReadLocalSourceMap(scriptURL, mapURL, buildDir string) ([]byte, string) {
+func tryReadLocalSourceMap(scriptURL, mapURL, buildDir string, staticDirs map[string]string) ([]byte, string) {
 	var candidates []string
-	for _, scriptPath := range localScriptCandidates(scriptURL, buildDir) {
+	for _, scriptPath := range localScriptCandidates(scriptURL, buildDir, staticDirs) {
 		if mapURL != "" && !strings.HasPrefix(mapURL, "http://") && !strings.HasPrefix(mapURL, "https://") && !strings.HasPrefix(mapURL, "data:") {
 			candidates = append(candidates, filepath.Join(filepath.Dir(scriptPath), filepath.FromSlash(mapURL)))
 		}
@@ -852,21 +1175,38 @@ func tryReadLocalSourceMap(scriptURL, mapURL, buildDir string) ([]byte, string) 
 	return nil, ""
 }
 
-func localScriptCandidates(scriptURL, buildDir string) []string {
+func localScriptCandidates(scriptURL, buildDir string, staticDirs map[string]string) []string {
 	var out []string
 	if strings.HasPrefix(scriptURL, "file://") {
 		if u, err := url.Parse(scriptURL); err == nil {
-			out = append(out, u.Path)
+			p := u.Path
+			if len(p) >= 4 && p[0] == '/' && isWindowsDrivePath(p[1:]) {
+				p = p[1:]
+			}
+			out = append(out, p)
 		}
-	} else if filepath.IsAbs(scriptURL) {
+	} else if isAbsFilePath(scriptURL) {
 		out = append(out, scriptURL)
 	}
 
-	if buildDir != "" {
-		if u, err := url.Parse(scriptURL); err == nil && u.Path != "" {
+	if u, err := url.Parse(scriptURL); err == nil && u.Path != "" {
+		if buildDir != "" {
 			if idx := strings.Index(u.Path, "/_next/"); idx >= 0 {
 				rel := strings.TrimPrefix(u.Path[idx:], "/_next/")
 				out = append(out, filepath.Join(buildDir, filepath.FromSlash(rel)))
+			}
+		}
+		for urlPrefix, diskDir := range staticDirs {
+			normPrefix := urlPrefix
+			if !strings.HasPrefix(normPrefix, "/") {
+				normPrefix = "/" + normPrefix
+			}
+			if !strings.HasSuffix(normPrefix, "/") {
+				normPrefix += "/"
+			}
+			if strings.HasPrefix(u.Path, normPrefix) {
+				rel := strings.TrimPrefix(u.Path, normPrefix)
+				out = append(out, filepath.Join(diskDir, filepath.FromSlash(rel)))
 			}
 		}
 	}

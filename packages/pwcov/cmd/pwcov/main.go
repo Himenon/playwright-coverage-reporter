@@ -155,13 +155,44 @@ func runCollectCDP(args []string) error {
 	return nil
 }
 
+type multiFlag []string
+
+func (m *multiFlag) String() string {
+	return strings.Join(*m, ",")
+}
+
+func (m *multiFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+
+func parseStaticDirs(entries []string) map[string]string {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if eq := strings.IndexByte(entry, '='); eq > 0 {
+			prefix := strings.TrimSpace(entry[:eq])
+			dir := strings.TrimSpace(entry[eq+1:])
+			if prefix != "" && dir != "" {
+				out[prefix] = dir
+			}
+		}
+	}
+	return out
+}
+
 func runFinalize(args []string) error {
 	fs := flag.NewFlagSet("finalize", flag.ContinueOnError)
 	rootDir := fs.String("root", ".", "Monorepo or workspace root directory")
 	appRoot := fs.String("app-root", "", "Relative path to the Next.js/web app root (e.g. apps/web)")
 	buildDir := fs.String("build-dir", "", "Path to build output directory (e.g. apps/web/.next)")
+	var staticDirFlags multiFlag
+	fs.Var(&staticDirFlags, "static-dir", "Map URL path prefix to local disk directory (prefix=dir, repeatable)")
 	include := fs.String("include", "", "Comma-separated include globs (POSIX)")
 	exclude := fs.String("exclude", "", "Comma-separated exclude globs (POSIX)")
+	noDefaultExcludes := fs.Bool("no-default-excludes", false, "Disable default *.test.* / *.spec.* / *.stories.* exclusions")
 	csrStream := fs.String("csr-stream", "", "Path to JSONL CSR coverage stream file")
 	ssrStream := fs.String("ssr-stream", "", "Path to JSONL SSR coverage stream file (from pwcov collect-cdp)")
 	skipPIDFile := fs.String("skip-pid-file", "", "Optional file containing PIDs already collected via CDP")
@@ -175,7 +206,11 @@ func runFinalize(args []string) error {
 	outputDir := fs.String("output-dir", "", "Output directory for reports (optional if --shard-out is used)")
 	reportsFlag := fs.String("reports", "html,markdown,json,lcov,cobertura", "Comma-separated report formats")
 	githubSummary := fs.Bool("github-summary", false, "Append Markdown summary to $GITHUB_STEP_SUMMARY")
+	failOnEmpty := fs.Bool("fail-on-empty", false, "Exit non-zero if zero coverage scripts/hits were recorded")
+	verbose := fs.Bool("verbose", false, "Print verbose diagnostic details")
 	thresholdLines := fs.Float64("threshold-lines", 0, "Minimum required overall line coverage percentage")
+	thresholdFuncs := fs.Float64("threshold-functions", 0, "Minimum required overall function coverage percentage")
+	thresholdBranches := fs.Float64("threshold-branches", 0, "Minimum required overall branch coverage percentage")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -200,8 +235,9 @@ func runFinalize(args []string) error {
 
 	// Build Canonical Source Grid including all untouched 0% files.
 	scanned, err := astgrid.ScanWorkspace(absRoot, res, astgrid.ScanOptions{
-		Include: includeGlobs,
-		Exclude: excludeGlobs,
+		Include:                includeGlobs,
+		Exclude:                excludeGlobs,
+		DisableDefaultExcludes: *noDefaultExcludes,
 	})
 	if err != nil {
 		return err
@@ -211,12 +247,16 @@ func runFinalize(args []string) error {
 	}
 
 	cm := merger.NewChunkMerger()
+	csrScripts := 0
+	ssrScripts := 0
 
 	// 1. Ingest CSR V8 coverage JSONL stream from Playwright fixtures.
 	if *csrStream != "" {
-		if _, err := v8ingest.IngestStreamFile(*csrStream, cm); err != nil && !os.IsNotExist(err) {
+		n, err := v8ingest.IngestStreamFile(*csrStream, cm)
+		if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("ingest csr stream: %w", err)
 		}
+		csrScripts += n
 	}
 
 	// 2. Collect SSR/ISR coverage via CDP (--inspect) stream or direct connection.
@@ -224,10 +264,13 @@ func runFinalize(args []string) error {
 	if *ssrStream != "" {
 		if n, err := v8ingest.IngestStreamFile(*ssrStream, cm); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("ingest ssr stream: %w", err)
-		} else if n > 0 && *skipPIDFile != "" {
-			if rawPID, readErr := os.ReadFile(*skipPIDFile); readErr == nil {
-				if pid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && pid > 0 {
-					skipPIDs[pid] = true
+		} else if n > 0 {
+			ssrScripts += n
+			if *skipPIDFile != "" {
+				if rawPID, readErr := os.ReadFile(*skipPIDFile); readErr == nil {
+					if pid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && pid > 0 {
+						skipPIDs[pid] = true
+					}
 				}
 			}
 		}
@@ -242,6 +285,7 @@ func runFinalize(args []string) error {
 				}
 				for _, sc := range scripts {
 					cm.AddScript(*ssrProject, model.EnvSSR, sc)
+					ssrScripts++
 				}
 			}
 			_ = client.Close()
@@ -251,18 +295,48 @@ func runFinalize(args []string) error {
 
 	// 3. Complement with NODE_V8_COVERAGE directory (with PID deduplication).
 	if *v8Dir != "" {
-		if _, _, err := v8ingest.IngestNodeV8Dir(*v8Dir, *ssrProject, skipPIDs, cm); err != nil {
+		ingested, _, err := v8ingest.IngestNodeV8Dir(*v8Dir, *ssrProject, skipPIDs, cm)
+		if err != nil {
 			return fmt.Errorf("ingest NODE_V8_COVERAGE: %w", err)
 		}
+		ssrScripts += ingested
 	}
 
 	// 4. Resolve SourceMaps ONCE per unique chunk (O(N_chunks)) in parallel.
-	sourcemap.ProjectChunks(cm.Finalize(), ir, res, sourcemap.ProjectOptions{
+	stats := sourcemap.ProjectChunks(cm.Finalize(), ir, res, sourcemap.ProjectOptions{
 		MonorepoRoot: absRoot,
 		AppRoot:      *appRoot,
 		BuildDir:     *buildDir,
+		StaticDirs:   parseStaticDirs(staticDirFlags),
 		HasInclude:   len(includeGlobs) > 0,
 	})
+
+	fmt.Fprintf(
+		os.Stderr,
+		"[pwcov] finalize: scripts=%d (csr=%d, ssr=%d) chunks=%d (mapped=%d, unmapped=%d) hits=%d files=%d\n",
+		csrScripts+ssrScripts,
+		csrScripts,
+		ssrScripts,
+		stats.ChunksTotal,
+		stats.ChunksWithMap,
+		stats.ChunksWithoutMap,
+		stats.LineHitsProjected,
+		len(ir.Files),
+	)
+	if stats.ChunksWithoutMap > 0 && (*verbose || stats.LineHitsProjected == 0) {
+		limit := min(5, len(stats.UnresolvedURLs))
+		fmt.Fprintf(os.Stderr, "[pwcov] warning: %d chunk(s) had no resolvable SourceMap (e.g. %s)\n", stats.ChunksWithoutMap, strings.Join(stats.UnresolvedURLs[:limit], ", "))
+	}
+	if *verbose && stats.DroppedOutOfInclude > 0 {
+		limit := min(5, len(stats.DroppedOutOfIncludeSamples))
+		fmt.Fprintf(os.Stderr, "[pwcov] verbose: skipped %d file(s) outside include patterns (e.g. %s)\n", stats.DroppedOutOfInclude, strings.Join(stats.DroppedOutOfIncludeSamples[:limit], ", "))
+	}
+	if csrScripts+ssrScripts == 0 || stats.LineHitsProjected == 0 {
+		fmt.Fprintf(os.Stderr, "[pwcov] warning: no executable coverage hits were recorded (scripts=%d, mappedChunks=%d)\n", csrScripts+ssrScripts, stats.ChunksWithMap)
+		if *failOnEmpty {
+			return fmt.Errorf("no coverage hits were recorded (--fail-on-empty)")
+		}
+	}
 
 	if *shardOut != "" {
 		if err := shard.WriteIR(*shardOut, ir); err != nil {
@@ -285,7 +359,11 @@ func runFinalize(args []string) error {
 		}
 	}
 
-	return checkThresholds(ir, *thresholdLines, 0, 0)
+	// Do not enforce global coverage thresholds on partial shard outputs (check in `pwcov merge` instead).
+	if *shardOut != "" && *shardTotal > 1 {
+		return nil
+	}
+	return checkThresholds(ir, *thresholdLines, *thresholdFuncs, *thresholdBranches)
 }
 
 func runMerge(args []string) error {

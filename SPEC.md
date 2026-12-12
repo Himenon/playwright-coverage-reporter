@@ -182,8 +182,9 @@ Next.js では同一の `.tsx` ファイルが SSR 用と CSR 用で別々にバ
 2. **実行可能要素（Lines / Functions / Branches）の抽出**:
    - Go ネイティブの軽量 TS/JS レキサー・AST スキャナにより、型定義（`interface`, `type`）・コメント・空行を除いた **実行可能行（Lines）**、**関数境界（Functions）**、**分岐構造（Branches: `if/else`, `?:`, `switch`, `&&`, `||`, `??`）** の座標を抽出する。
    - 一度も実行されなかったファイルも、この時点で `0 / N`（0% カバレッジ）として該当 Workspace Project の母集団へ登録される。
-3. **SourceMap 解決座標の投影**:
-   - CSR チャンクおよび SSR チャンクから逆引きされた実行ヒット区間を Canonical Source Grid に投影してカウントを加算する。これにより SSR 専用分岐と CSR 専用分岐が 1 ファイル上で正確に統合される。
+3. **SourceMap 解決座標の投影（UTF-16・スパン重なり・V8 関数直接投影）**:
+   - CSR チャンクおよび SSR チャンクから逆引きされたマッピングスパン `[mStart, mEnd)` と V8 区間の重なり（長さ 1 以上・終端記号マッピングガード付き）を Canonical Source Grid に投影してカウントを加算する。これにより SSR 専用分岐と CSR 専用分岐が 1 ファイル上で正確に統合され、未実行分岐の隣接汚染を防ぐ。
+   - 関数カバレッジは V8 の `FunctionCoverage`（`ranges[0]`）を直接 SourceMap 逆引きして投影するため、宣言行の外側スコープ実行によって未呼び出し関数が誤って実行済みになることはない。
 
 ### 5.3 Next.js & Monorepo 対応 SourceMap パス正規化
 

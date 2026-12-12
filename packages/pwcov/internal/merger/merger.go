@@ -43,6 +43,14 @@ type AtomicRange struct {
 	Counts      model.ProjectCounts
 }
 
+// MergedFunction holds pre-merged V8 function-level execution counts (from V8 FunctionCoverage ranges[0]).
+type MergedFunction struct {
+	FunctionName string
+	StartOffset  int
+	EndOffset    int
+	Counts       model.ProjectCounts
+}
+
 // MergedChunk holds all pre-merged V8 execution intervals for one unique compiled script chunk.
 // SourceMap resolution runs ONCE per MergedChunk (O(N_chunks)), never per test (O(N_tests)).
 type MergedChunk struct {
@@ -54,6 +62,7 @@ type MergedChunk struct {
 	SourceMapRaw string
 	LineLengths  []int
 	Segments     []AtomicRange
+	Functions    []MergedFunction
 }
 
 // ChunkMerger safely accumulates V8 ScriptCoverage payloads from concurrent tests/workers
@@ -61,6 +70,11 @@ type MergedChunk struct {
 type ChunkMerger struct {
 	mu     sync.Mutex
 	chunks map[string]*chunkAccumulator
+}
+
+type funcKey struct {
+	start int
+	end   int
 }
 
 type chunkAccumulator struct {
@@ -71,6 +85,7 @@ type chunkAccumulator struct {
 	sourceMapRaw string
 	lineLengths  []int
 	entries      []scriptObservation
+	functions    map[funcKey]*MergedFunction
 }
 
 type scriptObservation struct {
@@ -115,6 +130,7 @@ func (m *ChunkMerger) AddScript(playwrightProject string, env model.RuntimeEnv, 
 			sourceMapURL: sc.SourceMapURL,
 			sourceMapRaw: sc.SourceMapRaw,
 			lineLengths:  sc.LineLengths,
+			functions:    make(map[funcKey]*MergedFunction),
 		}
 		m.chunks[key] = acc
 	} else {
@@ -136,6 +152,46 @@ func (m *ChunkMerger) AddScript(playwrightProject string, env model.RuntimeEnv, 
 		env:               env,
 		disjoint:          flat,
 	})
+
+	// Preserve V8's exact function-level execution counts (ranges[0]) so uncalled functions
+	// are never falsely marked covered by outer-scope declaration lines.
+	for _, fn := range sc.Functions {
+		if len(fn.Ranges) == 0 {
+			continue
+		}
+		r0 := fn.Ranges[0]
+		if r0.EndOffset <= r0.StartOffset {
+			continue
+		}
+		// Skip the synthetic top-level script wrapper (anonymous range starting at offset 0).
+		if fn.FunctionName == "" && r0.StartOffset == 0 {
+			continue
+		}
+		fk := funcKey{start: r0.StartOffset, end: r0.EndOffset}
+		mf, exists := acc.functions[fk]
+		if !exists {
+			name := fn.FunctionName
+			if name == "" {
+				name = "<anonymous>"
+			}
+			mf = &MergedFunction{
+				FunctionName: name,
+				StartOffset:  r0.StartOffset,
+				EndOffset:    r0.EndOffset,
+				Counts:       model.ProjectCounts{},
+			}
+			acc.functions[fk] = mf
+		} else if mf.FunctionName == "<anonymous>" && fn.FunctionName != "" {
+			mf.FunctionName = fn.FunctionName
+		}
+		var delta model.EnvCount
+		if env == model.EnvSSR {
+			delta.SSR = r0.Count
+		} else {
+			delta.CSR = r0.Count
+		}
+		mf.Counts.Add(playwrightProject, delta)
+	}
 }
 
 // Finalize produces the deduplicated list of MergedChunks with disjoint AtomicRanges.
@@ -153,6 +209,16 @@ func (m *ChunkMerger) Finalize() []*MergedChunk {
 	for _, k := range keys {
 		acc := m.chunks[k]
 		segments := mergeObservations(acc.entries)
+		funcs := make([]MergedFunction, 0, len(acc.functions))
+		for _, mf := range acc.functions {
+			funcs = append(funcs, *mf)
+		}
+		sort.Slice(funcs, func(i, j int) bool {
+			if funcs[i].StartOffset != funcs[j].StartOffset {
+				return funcs[i].StartOffset < funcs[j].StartOffset
+			}
+			return funcs[i].EndOffset < funcs[j].EndOffset
+		})
 		out = append(out, &MergedChunk{
 			Key:          k,
 			URL:          acc.url,
@@ -162,6 +228,7 @@ func (m *ChunkMerger) Finalize() []*MergedChunk {
 			SourceMapRaw: acc.sourceMapRaw,
 			LineLengths:  acc.lineLengths,
 			Segments:     segments,
+			Functions:    funcs,
 		})
 	}
 	return out

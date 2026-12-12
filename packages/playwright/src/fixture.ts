@@ -10,33 +10,39 @@ import type { StreamRecord, V8ScriptCoverage } from './types.js';
  */
 export interface CoverageHandle {
   cdp: CDPSession;
+  page: Page;
   scriptMeta: Map<string, { url: string; sourceMapUrl?: string }>;
 }
 
 /**
- * Handle returned by `startContextCoverage(context)` that automatically tracks
- * existing pages and newly opened popups/tabs inside a custom BrowserContext.
+ * Handle returned by `startContextCoverage(context)` that tracks pages inside a custom BrowserContext.
+ * Prefer `await handle.newPage()` or `await handle.track(page)` so coverage is guaranteed to start
+ * BEFORE `page.goto(...)` executes scripts.
  */
 export interface ContextCoverageHandle {
-  stop: (testInfo: TestInfo) => Promise<void>;
+  /** Creates a new page in the context and awaits CDP coverage attachment before returning it. */
+  newPage: () => Promise<Page>;
+  /** Explicitly attaches CDP coverage to an existing page and awaits readiness. */
+  track: (page: Page) => Promise<CoverageHandle | null>;
+  /** Waits for any pending attachments, collects coverage from all tracked pages, and writes JSONL. */
+  stop: (testInfo: Pick<TestInfo, 'project'>) => Promise<void>;
 }
 
 const emittedScriptKeys = new Set<string>();
+const emittedMapKeys = new Set<string>();
+const pageCoveragePromises = new WeakMap<Page, Promise<CoverageHandle | null>>();
 
 function getStreamPath(): string {
   return process.env.PWCOV_CSR_STREAM || resolve(process.cwd(), '.pwcov', 'csr-stream.jsonl');
 }
 
-function claimSourceEmission(streamPath: string, url: string, sourceHash: string): boolean {
-  const key = `${url}|${sourceHash}`;
-  if (emittedScriptKeys.has(key)) {
+function claimOnce(inMem: Set<string>, streamPath: string, subDir: string, key: string): boolean {
+  if (inMem.has(key)) {
     return false;
   }
-  emittedScriptKeys.add(key);
+  inMem.add(key);
 
-  // Atomically claim across parallel Playwright worker processes so each unique
-  // (url, sourceHash) script body is written to the JSONL stream at most once per run.
-  const markerDir = join(dirname(streamPath), '.source-markers');
+  const markerDir = join(dirname(streamPath), subDir);
   const markerKey = createHash('sha256').update(key).digest('hex').slice(0, 24);
   const markerPath = join(markerDir, markerKey);
   try {
@@ -48,46 +54,86 @@ function claimSourceEmission(streamPath: string, url: string, sourceHash: string
   }
 }
 
+async function fetchExternalSourceMap(
+  scriptUrl: string,
+  sourceMapUrl: string | undefined,
+): Promise<string | undefined> {
+  if (!sourceMapUrl || sourceMapUrl.startsWith('data:')) {
+    return undefined;
+  }
+  if (!scriptUrl.startsWith('http://') && !scriptUrl.startsWith('https://')) {
+    return undefined;
+  }
+  try {
+    const resolved = new URL(sourceMapUrl, scriptUrl).toString();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(resolved, { signal: controller.signal });
+      if (!res.ok) return undefined;
+      const text = await res.text();
+      if (text.trimStart().startsWith('{')) {
+        return text;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // External .map may not be served over HTTP (e.g. private disk .map); Go engine falls back to buildDir/staticDirs.
+  }
+  return undefined;
+}
+
 /**
  * Starts V8 precise coverage collection via CDP on an arbitrary Playwright `Page`.
  * Call `stopCoverage([handle], testInfo)` BEFORE closing the page/context.
+ * Safe to call multiple times for the same page: concurrent callers await the same attachment.
  * Returns `null` on non-Chromium browsers (Firefox / WebKit).
  */
-export async function startCoverage(page: Page): Promise<CoverageHandle | null> {
-  try {
-    const cdp = await page.context().newCDPSession(page);
-    const scriptMeta = new Map<string, { url: string; sourceMapUrl?: string }>();
-
-    cdp.on(
-      'Debugger.scriptParsed',
-      (event: { scriptId: string; url?: string; sourceMapURL?: string }) => {
-        if (event.url) {
-          scriptMeta.set(event.scriptId, {
-            url: event.url,
-            sourceMapUrl: event.sourceMapURL || undefined,
-          });
-        }
-      },
-    );
-
-    await cdp.send('Debugger.enable');
-    await cdp.send('Profiler.enable');
-    await cdp.send('Profiler.startPreciseCoverage', {
-      callCount: true,
-      detailed: true,
-    });
-
-    return { cdp, scriptMeta };
-  } catch {
-    // Non-Chromium browsers (Firefox / WebKit) do not support CDP V8 coverage.
-    return null;
+export function startCoverage(page: Page): Promise<CoverageHandle | null> {
+  const existing = pageCoveragePromises.get(page);
+  if (existing) {
+    return existing;
   }
+  const promise = (async (): Promise<CoverageHandle | null> => {
+    try {
+      const cdp = await page.context().newCDPSession(page);
+      const scriptMeta = new Map<string, { url: string; sourceMapUrl?: string }>();
+
+      cdp.on(
+        'Debugger.scriptParsed',
+        (event: { scriptId: string; url?: string; sourceMapURL?: string }) => {
+          if (event.url) {
+            scriptMeta.set(event.scriptId, {
+              url: event.url,
+              sourceMapUrl: event.sourceMapURL || undefined,
+            });
+          }
+        },
+      );
+
+      await cdp.send('Debugger.enable');
+      await cdp.send('Profiler.enable');
+      await cdp.send('Profiler.startPreciseCoverage', {
+        callCount: true,
+        detailed: true,
+      });
+
+      return { cdp, page, scriptMeta };
+    } catch {
+      pageCoveragePromises.delete(page);
+      // Non-Chromium browsers (Firefox / WebKit) do not support CDP V8 coverage.
+      return null;
+    }
+  })();
+  pageCoveragePromises.set(page, promise);
+  return promise;
 }
 
 async function collectFromSession(
   tracked: CoverageHandle,
   streamPath: string,
-): Promise<V8ScriptCoverage[]> {
+): Promise<{ scripts: V8ScriptCoverage[]; ok: boolean }> {
   try {
     const { result } = (await tracked.cdp.send('Profiler.takePreciseCoverage')) as {
       result: V8ScriptCoverage[];
@@ -106,26 +152,43 @@ async function collectFromSession(
         })) as { scriptSource?: string };
         if (res.scriptSource) {
           sourceHash = createHash('sha256').update(res.scriptSource).digest('hex').slice(0, 16);
-          if (claimSourceEmission(streamPath, sc.url, sourceHash)) {
+          if (
+            claimOnce(emittedScriptKeys, streamPath, '.source-markers', `${sc.url}|${sourceHash}`)
+          ) {
             source = res.scriptSource;
           }
         }
       } catch {
-        // Script source may be resolved from local .next disk by the Go engine.
+        // Script source may be resolved from local disk by the Go engine.
       }
+
+      let sourceMapRaw: string | undefined;
+      const mapUrl = meta?.sourceMapUrl;
+      if (mapUrl && !mapUrl.startsWith('data:')) {
+        const mapKey = `${sc.url}|${sourceHash ?? ''}|${mapUrl}`;
+        if (claimOnce(emittedMapKeys, streamPath, '.map-markers', mapKey)) {
+          sourceMapRaw = await fetchExternalSourceMap(sc.url, mapUrl);
+        }
+      }
+
       enriched.push({
         scriptId: sc.scriptId,
         url: sc.url,
         functions: sc.functions,
         source,
         sourceHash,
-        sourceMapUrl: meta?.sourceMapUrl,
+        sourceMapUrl: mapUrl,
+        sourceMapRaw,
       });
     }
     await tracked.cdp.detach().catch(() => {});
-    return enriched;
-  } catch {
-    return [];
+    return { scripts: enriched, ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[pwcov] Failed to collect CDP coverage from page (${tracked.page.url()}): ${msg}`,
+    );
+    return { scripts: [], ok: false };
   }
 }
 
@@ -146,9 +209,17 @@ export async function stopCoverage(
 
   const streamPath = getStreamPath();
   const scripts: V8ScriptCoverage[] = [];
+  let succeededPages = 0;
   for (const h of valid) {
-    const collected = await collectFromSession(h, streamPath);
+    const { scripts: collected, ok } = await collectFromSession(h, streamPath);
+    if (ok) succeededPages++;
     scripts.push(...collected);
+  }
+
+  if (succeededPages < valid.length) {
+    console.warn(
+      `[pwcov] Collected coverage from ${succeededPages}/${valid.length} tracked page(s). Ensure stopCoverage() is called BEFORE context.close()/page.close().`,
+    );
   }
 
   if (scripts.length > 0) {
@@ -164,27 +235,44 @@ export async function stopCoverage(
 
 /**
  * Starts V8 precise coverage on all current and future pages within a custom `BrowserContext`.
- * Call `await handle.stop(testInfo)` BEFORE `await context.close()`.
+ * Use `await handle.newPage()` or `await handle.track(page)` before `page.goto()` to avoid races
+ * with async `context.on('page')` attachment, and call `await handle.stop(testInfo)` BEFORE `context.close()`.
  */
 export async function startContextCoverage(
   context: BrowserContext,
 ): Promise<ContextCoverageHandle> {
-  const handles: CoverageHandle[] = [];
-  for (const page of context.pages()) {
+  const handles = new Set<CoverageHandle>();
+  const pendingAttaches: Array<Promise<void>> = [];
+
+  const track = async (page: Page): Promise<CoverageHandle | null> => {
     const h = await startCoverage(page);
-    if (h) handles.push(h);
+    if (h) handles.add(h);
+    return h;
+  };
+
+  for (const page of context.pages()) {
+    await track(page);
   }
 
-  const onNewPage = async (popup: Page) => {
-    const h = await startCoverage(popup);
-    if (h) handles.push(h);
+  const onNewPage = (popup: Page) => {
+    const p = track(popup).then(() => {});
+    pendingAttaches.push(p);
   };
   context.on('page', onNewPage);
 
   return {
-    async stop(testInfo: TestInfo): Promise<void> {
+    async newPage(): Promise<Page> {
+      const page = await context.newPage();
+      await track(page);
+      return page;
+    },
+    track,
+    async stop(testInfo: Pick<TestInfo, 'project'>): Promise<void> {
       context.off('page', onNewPage);
-      await stopCoverage(handles, testInfo);
+      if (pendingAttaches.length > 0) {
+        await Promise.allSettled(pendingAttaches);
+      }
+      await stopCoverage(Array.from(handles), testInfo);
     },
   };
 }
@@ -199,20 +287,27 @@ export const coverageFixture = {
     testInfo: TestInfo,
   ) => {
     const handles: CoverageHandle[] = [];
+    const pendingAttaches: Array<Promise<void>> = [];
+
     const mainHandle = await startCoverage(page);
     if (mainHandle) {
       handles.push(mainHandle);
     }
 
-    const onNewPage = async (popup: Page) => {
-      const h = await startCoverage(popup);
-      if (h) handles.push(h);
+    const onNewPage = (popup: Page) => {
+      const p = startCoverage(popup).then((h) => {
+        if (h) handles.push(h);
+      });
+      pendingAttaches.push(p);
     };
     context.on('page', onNewPage);
 
     await use(page);
 
     context.off('page', onNewPage);
+    if (pendingAttaches.length > 0) {
+      await Promise.allSettled(pendingAttaches);
+    }
     await stopCoverage(handles, testInfo);
   },
 };

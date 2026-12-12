@@ -127,3 +127,27 @@ await test('buildFinalizeArgs passes ssr-stream and skip-pid-file when collect-c
   assert.ok(args.includes('/repo/.pwcov/ssr-cdp-local.pid'));
   assert.ok(!args.includes('--cdp-port'));
 });
+
+await test('buildFinalizeArgs omits threshold flags on sharded runs and forwards staticDirs/failOnEmpty', () => {
+  const shardedArgs = buildFinalizeArgs({
+    options: {
+      rootDir: '/repo',
+      thresholdLines: 80,
+      thresholdFunctions: 70,
+      thresholdBranches: 60,
+      useDefaultExcludes: false,
+      failOnEmpty: true,
+      staticDirs: { '/plainjs/': 'dist/plainjs' },
+    },
+    csrStreamPath: '/repo/.pwcov/csr-shard-1-of-2.jsonl',
+    shard: { current: 1, total: 2 },
+    shardOutPath: '/repo/.pwcov/shards/shard-1-of-2.cov.gz',
+  });
+  assert.ok(!shardedArgs.includes('--threshold-lines'));
+  assert.ok(!shardedArgs.includes('--threshold-functions'));
+  assert.ok(!shardedArgs.includes('--threshold-branches'));
+  assert.ok(shardedArgs.includes('--no-default-excludes'));
+  assert.ok(shardedArgs.includes('--fail-on-empty'));
+  assert.ok(shardedArgs.includes('--static-dir'));
+  assert.ok(shardedArgs.includes('/plainjs/=dist/plainjs'));
+});

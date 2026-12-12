@@ -17,34 +17,72 @@ import (
 
 // ScanOptions configures workspace source scanning for Canonical Source Grid construction.
 type ScanOptions struct {
-	Include []string
-	Exclude []string
-	Workers int
+	Include                []string
+	Exclude                []string
+	DisableDefaultExcludes bool
+	Workers                int
 }
 
-// DefaultExcludes are always skipped when scanning workspace source files.
-var DefaultExcludes = []string{
-	"node_modules",
-	".next",
-	".git",
-	"dist",
-	"build",
-	"coverage",
-	".pwcov",
-	"playwright-report",
-	"test-results",
+// AlwaysExcludedDirs are skipped at any directory depth.
+var AlwaysExcludedDirs = map[string]bool{
+	"node_modules":      true,
+	".next":             true,
+	".git":              true,
+	".pwcov":            true,
+	"playwright-report": true,
+	"test-results":      true,
+}
+
+// PackageRootExcludedDirs are only skipped directly under the repository root or a workspace package root,
+// so feature directories like `src/build/thing.ts` are still scanned.
+var PackageRootExcludedDirs = map[string]bool{
+	"dist":     true,
+	"build":    true,
+	"coverage": true,
 }
 
 var (
-	reFuncDecl   = regexp.MustCompile(`\bfunction\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)?\s*\(`)
+	reFuncDecl    = regexp.MustCompile(`\bfunction\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)?\s*\(`)
 	reArrowAssign = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=>`)
-	reArrowBare  = regexp.MustCompile(`=>`)
-	reIfStmt     = regexp.MustCompile(`\bif\s*\(`)
-	reElseStmt   = regexp.MustCompile(`\belse\b`)
-	reCaseStmt   = regexp.MustCompile(`\b(?:case\s+[^:]+|default)\s*:`)
-	reLogicalOp  = regexp.MustCompile(`(&&|\|\||\?\?)`)
-	reTernary    = regexp.MustCompile(`\?[^.?]`)
+	reClassMethod = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|async|override)\s+)*(?:(?:get|set)\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*[^{=]+)?\{`)
+	reArrowBare   = regexp.MustCompile(`=>`)
+	reIfStmt      = regexp.MustCompile(`\bif\s*\(`)
+	reElseStmt    = regexp.MustCompile(`\belse\b`)
+	reCaseStmt    = regexp.MustCompile(`\b(?:case\s+[^:]+|default)\s*:`)
+	reLogicalOp   = regexp.MustCompile(`(&&|\|\||\?\?)`)
+	// Match ternary `?` only when not preceded by `?` and not followed by `.` (optional chaining),
+	// `?` (nullish coalescing), or optional-whitespace + `:` (TS optional param/property `a?: T`).
+	reTernaryQ    = regexp.MustCompile(`\?`)
+	reClosingJSX  = regexp.MustCompile(`^</[A-Za-z0-9_.$]*>\s*;?$`)
 )
+
+var nonMethodKeywords = map[string]bool{
+	"if": true, "for": true, "while": true, "switch": true, "catch": true,
+	"function": true, "return": true, "else": true, "try": true, "do": true, "with": true,
+}
+
+// byteToUTF16Col converts a UTF-8 byte offset within a single line to a 0-based UTF-16 code unit column
+// matching SourceMap v3 and V8 column coordinates.
+func byteToUTF16Col(line string, byteIdx int) int {
+	if byteIdx <= 0 {
+		return 0
+	}
+	if byteIdx > len(line) {
+		byteIdx = len(line)
+	}
+	col := 0
+	for i, r := range line {
+		if i >= byteIdx {
+			break
+		}
+		if r > 0xFFFF {
+			col += 2
+		} else {
+			col++
+		}
+	}
+	return col
+}
 
 // ScanSource parses a single TS/TSX/JS/JSX source buffer into a Canonical FileCoverage grid
 // with all execution counts initialized to zero (ready for V8 projection or 0% untouched reporting).
@@ -135,14 +173,20 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 			continue
 		}
 
-		if isImportOrDirectiveOnly(origTrimmed) || isImportOrDirectiveOnly(trimmed) || isPunctuationOnly(trimmed) {
+		if isImportOrDirectiveOnly(origTrimmed) || isImportOrDirectiveOnly(trimmed) || isPunctuationOnly(trimmed) || reClosingJSX.MatchString(trimmed) {
 			continue
 		}
 
 		// Mark line as executable (0 hits initially).
 		fc.Lines[lineNum] = model.ProjectCounts{}
 
-		// Detect functions.
+		origLine := rawLine
+		if idx < len(rawLines) {
+			origLine = rawLines[idx]
+		}
+		lineUTF16Len := byteToUTF16Col(origLine, len(origLine))
+
+		// Detect functions & class methods.
 		if m := reFuncDecl.FindStringSubmatchIndex(rawLine); m != nil {
 			name := "<anonymous>"
 			if m[2] >= 0 && m[3] > m[2] {
@@ -152,9 +196,9 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 			fc.Functions = append(fc.Functions, model.FunctionCoverage{
 				Name:      name,
 				StartLine: lineNum,
-				StartCol:  m[0],
+				StartCol:  byteToUTF16Col(origLine, m[0]),
 				EndLine:   endLine,
-				EndCol:    len(cleanedLines[endLine-1]),
+				EndCol:    byteToUTF16Col(rawLines[min(endLine-1, len(rawLines)-1)], len(cleanedLines[endLine-1])),
 				Counts:    model.ProjectCounts{},
 			})
 		} else if m := reArrowAssign.FindStringSubmatchIndex(rawLine); m != nil {
@@ -163,32 +207,47 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 			fc.Functions = append(fc.Functions, model.FunctionCoverage{
 				Name:      name,
 				StartLine: lineNum,
-				StartCol:  m[0],
+				StartCol:  byteToUTF16Col(origLine, m[0]),
 				EndLine:   endLine,
-				EndCol:    len(cleanedLines[endLine-1]),
+				EndCol:    byteToUTF16Col(rawLines[min(endLine-1, len(rawLines)-1)], len(cleanedLines[endLine-1])),
 				Counts:    model.ProjectCounts{},
 			})
+		} else if m := reClassMethod.FindStringSubmatchIndex(rawLine); m != nil {
+			name := rawLine[m[2]:m[3]]
+			if !nonMethodKeywords[name] {
+				endLine := findBlockEndLine(cleanedLines, idx)
+				fc.Functions = append(fc.Functions, model.FunctionCoverage{
+					Name:      name,
+					StartLine: lineNum,
+					StartCol:  byteToUTF16Col(origLine, m[2]),
+					EndLine:   endLine,
+					EndCol:    byteToUTF16Col(rawLines[min(endLine-1, len(rawLines)-1)], len(cleanedLines[endLine-1])),
+					Counts:    model.ProjectCounts{},
+				})
+			}
 		} else if loc := reArrowBare.FindStringIndex(rawLine); loc != nil && !strings.HasPrefix(trimmed, "type ") {
 			endLine := findBlockEndLine(cleanedLines, idx)
 			fc.Functions = append(fc.Functions, model.FunctionCoverage{
 				Name:      "<arrow>",
 				StartLine: lineNum,
-				StartCol:  loc[0],
+				StartCol:  byteToUTF16Col(origLine, loc[0]),
 				EndLine:   endLine,
-				EndCol:    len(cleanedLines[endLine-1]),
+				EndCol:    byteToUTF16Col(rawLines[min(endLine-1, len(rawLines)-1)], len(cleanedLines[endLine-1])),
 				Counts:    model.ProjectCounts{},
 			})
 		}
 
-		// Detect branches with distinct arm spans so covering one branch arm does not mark the other covered.
+		// Detect branches with distinct arm spans and UTF-16 column coordinates.
 		if loc := reIfStmt.FindStringIndex(rawLine); loc != nil {
 			consequentEnd := findBlockEndLine(cleanedLines, idx)
 			bodyStartLine := lineNum
-			bodyStartCol := findConditionEndCol(rawLine, loc[0])
-			if bodyStartCol >= len(rawLine) && consequentEnd > lineNum {
+			bodyStartByteCol := findConditionEndCol(rawLine, loc[0])
+			bodyStartCol := byteToUTF16Col(origLine, bodyStartByteCol)
+			if bodyStartByteCol >= len(rawLine) && consequentEnd > lineNum {
 				bodyStartLine = lineNum + 1
 				bodyStartCol = 0
 			}
+			consequentEndCol := byteToUTF16Col(rawLines[min(consequentEnd-1, len(rawLines)-1)], len(cleanedLines[consequentEnd-1]))
 
 			elseLineIdx := findElseClauseLine(cleanedLines, consequentEnd-1)
 			if elseLineIdx >= 0 {
@@ -196,21 +255,22 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 				elseStartLine := elseLineIdx + 1
 				elseStartCol := 0
 				if eLoc := reElseStmt.FindStringIndex(cleanedLines[elseLineIdx]); eLoc != nil {
-					elseStartCol = eLoc[1]
+					elseStartCol = byteToUTF16Col(rawLines[min(elseLineIdx, len(rawLines)-1)], eLoc[1])
 					if elseEnd > elseStartLine {
 						elseStartLine++
 						elseStartCol = 0
 					}
 				}
+				elseEndCol := byteToUTF16Col(rawLines[min(elseEnd-1, len(rawLines)-1)], len(cleanedLines[elseEnd-1]))
 				fc.Branches = append(fc.Branches,
 					model.BranchCoverage{
 						ID: branchID, Arm: 0,
-						StartLine: bodyStartLine, StartCol: bodyStartCol, EndLine: consequentEnd, EndCol: len(cleanedLines[consequentEnd-1]),
+						StartLine: bodyStartLine, StartCol: bodyStartCol, EndLine: consequentEnd, EndCol: consequentEndCol,
 						Counts: model.ProjectCounts{},
 					},
 					model.BranchCoverage{
 						ID: branchID, Arm: 1,
-						StartLine: elseStartLine, StartCol: elseStartCol, EndLine: elseEnd, EndCol: len(cleanedLines[elseEnd-1]),
+						StartLine: elseStartLine, StartCol: elseStartCol, EndLine: elseEnd, EndCol: elseEndCol,
 						Counts: model.ProjectCounts{},
 					},
 				)
@@ -219,42 +279,50 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 				fc.Branches = append(fc.Branches,
 					model.BranchCoverage{
 						ID: branchID, Arm: 0,
-						StartLine: lineNum, StartCol: loc[0], EndLine: lineNum, EndCol: bodyStartCol,
+						StartLine: lineNum, StartCol: byteToUTF16Col(origLine, loc[0]), EndLine: lineNum, EndCol: bodyStartCol,
 						Counts: model.ProjectCounts{},
 					},
 					model.BranchCoverage{
 						ID: branchID, Arm: 1,
-						StartLine: bodyStartLine, StartCol: bodyStartCol, EndLine: consequentEnd, EndCol: len(cleanedLines[consequentEnd-1]),
+						StartLine: bodyStartLine, StartCol: bodyStartCol, EndLine: consequentEnd, EndCol: consequentEndCol,
 						Counts: model.ProjectCounts{},
 					},
 				)
 			}
 			branchID++
 		} else if loc := reElseStmt.FindStringIndex(rawLine); loc != nil {
-			// Else arm already paired with preceding if; if standalone else-if it was caught above.
 			_ = loc
 		}
 
 		if loc := reCaseStmt.FindStringIndex(rawLine); loc != nil {
 			fc.Branches = append(fc.Branches, model.BranchCoverage{
 				ID: branchID, Arm: 0,
-				StartLine: lineNum, StartCol: loc[0], EndLine: lineNum, EndCol: loc[1],
+				StartLine: lineNum, StartCol: byteToUTF16Col(origLine, loc[0]), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, loc[1]),
 				Counts: model.ProjectCounts{},
 			})
 			branchID++
 		}
 
 		if locs := reLogicalOp.FindAllStringIndex(rawLine, -1); len(locs) > 0 {
-			for _, loc := range locs {
+			stmtStartByte := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
+			for i, loc := range locs {
+				leftStart := stmtStartByte
+				if i > 0 {
+					leftStart = locs[i-1][1]
+				}
+				rightEnd := len(rawLine)
+				if i+1 < len(locs) {
+					rightEnd = locs[i+1][0]
+				}
 				fc.Branches = append(fc.Branches,
 					model.BranchCoverage{
 						ID: branchID, Arm: 0,
-						StartLine: lineNum, StartCol: loc[0], EndLine: lineNum, EndCol: loc[1],
+						StartLine: lineNum, StartCol: byteToUTF16Col(origLine, leftStart), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, loc[0]),
 						Counts: model.ProjectCounts{},
 					},
 					model.BranchCoverage{
 						ID: branchID, Arm: 1,
-						StartLine: lineNum, StartCol: loc[1], EndLine: lineNum, EndCol: len(rawLine),
+						StartLine: lineNum, StartCol: byteToUTF16Col(origLine, loc[1]), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, rightEnd),
 						Counts: model.ProjectCounts{},
 					},
 				)
@@ -262,23 +330,38 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 			}
 		}
 
-		if loc := reTernary.FindStringIndex(rawLine); loc != nil {
-			if colonRel := strings.IndexByte(rawLine[loc[0]:], ':'); colonRel > 0 {
-				colonCol := loc[0] + colonRel
-				fc.Branches = append(fc.Branches,
-					model.BranchCoverage{
-						ID: branchID, Arm: 0,
-						StartLine: lineNum, StartCol: loc[0] + 1, EndLine: lineNum, EndCol: colonCol,
-						Counts: model.ProjectCounts{},
-					},
-					model.BranchCoverage{
-						ID: branchID, Arm: 1,
-						StartLine: lineNum, StartCol: colonCol + 1, EndLine: lineNum, EndCol: len(rawLine),
-						Counts: model.ProjectCounts{},
-					},
-				)
-				branchID++
+		for _, loc := range reTernaryQ.FindAllStringIndex(rawLine, -1) {
+			qIdx := loc[0]
+			// Skip `??` (nullish coalescing) and `?.` (optional chaining) and `?:` (TS optional param/property).
+			if qIdx > 0 && rawLine[qIdx-1] == '?' {
+				continue
 			}
+			if qIdx+1 < len(rawLine) && (rawLine[qIdx+1] == '?' || rawLine[qIdx+1] == '.') {
+				continue
+			}
+			afterQ := strings.TrimLeft(rawLine[qIdx+1:], " \t")
+			if strings.HasPrefix(afterQ, ":") {
+				// Optional TypeScript parameter or property annotation like `a?: number`
+				continue
+			}
+			colonRel := strings.IndexByte(rawLine[qIdx+1:], ':')
+			if colonRel <= 0 {
+				continue
+			}
+			colonByte := qIdx + 1 + colonRel
+			fc.Branches = append(fc.Branches,
+				model.BranchCoverage{
+					ID: branchID, Arm: 0,
+					StartLine: lineNum, StartCol: byteToUTF16Col(origLine, qIdx+1), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, colonByte),
+					Counts: model.ProjectCounts{},
+				},
+				model.BranchCoverage{
+					ID: branchID, Arm: 1,
+					StartLine: lineNum, StartCol: byteToUTF16Col(origLine, colonByte+1), EndLine: lineNum, EndCol: lineUTF16Len,
+					Counts: model.ProjectCounts{},
+				},
+			)
+			branchID++
 		}
 	}
 
@@ -293,6 +376,19 @@ func ScanWorkspace(rootDir string, res *workspace.Resolver, opts ScanOptions) (m
 		return nil, err
 	}
 
+	// Collect repository root and workspace package roots so dist/build/coverage
+	// are only skipped directly under package roots (not inside src/build/).
+	packageRoots := map[string]bool{".": true}
+	if res != nil {
+		for _, wp := range res.Projects {
+			norm := strings.Trim(filepath.ToSlash(wp.Root), "/")
+			if norm == "" {
+				norm = "."
+			}
+			packageRoots[norm] = true
+		}
+	}
+
 	var candidatePaths []string
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -300,9 +396,15 @@ func ScanWorkspace(rootDir string, res *workspace.Resolver, opts ScanOptions) (m
 		}
 		if d.IsDir() {
 			name := d.Name()
-			for _, skip := range DefaultExcludes {
-				if name == skip {
-					return filepath.SkipDir
+			if AlwaysExcludedDirs[name] {
+				return filepath.SkipDir
+			}
+			if PackageRootExcludedDirs[name] {
+				if parentRel, relErr := filepath.Rel(absRoot, filepath.Dir(path)); relErr == nil {
+					parentPOSIX := filepath.ToSlash(parentRel)
+					if packageRoots[parentPOSIX] {
+						return filepath.SkipDir
+					}
 				}
 			}
 			return nil
@@ -318,7 +420,7 @@ func ScanWorkspace(rootDir string, res *workspace.Resolver, opts ScanOptions) (m
 			return nil
 		}
 		relPOSIX := filepath.ToSlash(rel)
-		if matchesExclude(relPOSIX, opts.Exclude) {
+		if matchesExclude(relPOSIX, opts.Exclude, opts.DisableDefaultExcludes) {
 			return nil
 		}
 		if len(opts.Include) > 0 && !matchesAnyGlob(relPOSIX, opts.Include) {
@@ -633,9 +735,9 @@ func stripCommentsAndStringsByLine(src string) []string {
 	return strings.Split(out.String(), "\n")
 }
 
-func matchesExclude(relPOSIX string, excludes []string) bool {
-	if strings.Contains(relPOSIX, ".test.") || strings.Contains(relPOSIX, ".spec.") || strings.Contains(relPOSIX, ".stories.") {
-		if len(excludes) == 0 {
+func matchesExclude(relPOSIX string, excludes []string, disableDefaults bool) bool {
+	if !disableDefaults {
+		if strings.Contains(relPOSIX, ".test.") || strings.Contains(relPOSIX, ".spec.") || strings.Contains(relPOSIX, ".stories.") {
 			return true
 		}
 	}

@@ -63,23 +63,27 @@ test('トップページの表示', async ({ page }) => {
 });
 ```
 
-独自 fixture で `browser.newContext()` から作成した任意の `Page` / `BrowserContext`（例: 認証済みユーザー用ページ）を計測する場合は、`context.close()` の **前** に `startCoverage` / `stopCoverage`（または `startContextCoverage`）を呼び出します。
+独自 fixture で `browser.newContext()` から作成した任意の `Page` / `BrowserContext`（例: 認証済みユーザー用ページ）を計測する場合は、`newPage()` の直後かつ `page.goto()` の **前** に `await startCoverage(page)`（または `startContextCoverage(context)` の `await handle.newPage()`）を呼び、`context.close()` の **前** に `stopCoverage` / `handle.stop(testInfo)` を呼び出します。
 
 ```ts
-import { test as base } from '@playwright/test';
+import { test as base, type Page } from '@playwright/test';
 import { startCoverage, stopCoverage } from '@himenon/playwright-coverage-reporter';
 
 export const test = base.extend<{ authedPage: Page }>({
   authedPage: async ({ browser }, use, testInfo) => {
     const context = await browser.newContext({ storageState: 'auth.json' });
     const page = await context.newPage();
-    const handle = await startCoverage(page);
+    const handle = await startCoverage(page); // page.goto() より前に await
     await use(page);
     await stopCoverage(handle, testInfo); // context.close() より前に呼ぶ
     await context.close();
   },
 });
 ```
+
+- **既定の除外**: `*.test.*` / `*.spec.*` / `*.stories.*`（および `node_modules` / `.next` / `.git` / `.pwcov` / パッケージ直下の `dist`・`build`・`coverage`）は、`exclude` を指定しても自動で除外されます（無効化したい場合は `useDefaultExcludes: false`）。
+- **外部ソースマップ（Next.js 以外 / Vite / 静的配信）**: `//# sourceMappingURL=...` の外部 `.map` は CSR 回収時に自動取得（チャンク単位で重複排除）され、HTTP 非公開の場合は `staticDirs: { '/assets/': 'dist/assets' }` でローカルディスクへマッピングできます。
+- **0 件時の診断ログ**: `pwcov finalize` は取り込みスクリプト数・SourceMap 解決件数・ヒット数を標準エラーへ出力し、0 件時に警告を出します（`failOnEmpty: true` で非ゼロ終了も可能）。
 
 > **`NODE_V8_COVERAGE` 利用時の注意:** Node.js はプロセスの正常終了時（`SIGTERM`）にカバレッジファイルを書き出します（`SIGKILL` では書き出されません）。Playwright の `webServer` 外でサーバーを起動している場合は、reporter の `onEnd` より前に実行される `globalTeardown` で `SIGTERM` を送り、サーバープロセスの終了を待ってください。
 
