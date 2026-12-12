@@ -81,6 +81,8 @@ export const test = base.extend<{ authedPage: Page }>({
 });
 ```
 
+> **Migration note (`startContextCoverage` from v0.2.0):** If you previously wrote `const handle = await startContextCoverage(context); const page = await context.newPage();`, migrate to `const page = await handle.newPage();` (or `await handle.track(page)` / `await startCoverage(page)` before `page.goto()`). Calling `context.newPage()` directly races with `context.on('page')` CDP attachment and can miss initial scripts; `[pwcov]` now logs a warning when attachment completes after navigation or collects 0 scripts.
+
 - **Default Excludes**: `*.test.*`, `*.spec.*`, `*.stories.*` (plus `node_modules`, `.next`, `.git`, `.pwcov`, `playwright-report`, `test-results`, and package-root `dist`/`build`/`coverage`) are excluded by default even when custom `exclude` patterns are set. Pass `useDefaultExcludes: false` to disable default test/story exclusions.
 - **External SourceMaps (non-Next.js / Vite / Static Servers)**: External `.map` files referenced via `//# sourceMappingURL=...` are fetched automatically during CSR collection (deduplicated once per chunk), or can be mapped to local disk via `staticDirs: { '/assets/': 'dist/assets' }`.
 - **Empty Coverage Diagnostics**: `pwcov finalize` prints a diagnostic summary (`scripts`, `chunks`, `hits`) to stderr and warns if zero hits were recorded. Set `failOnEmpty: true` to fail CI on empty coverage.

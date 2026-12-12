@@ -211,8 +211,16 @@ export async function stopCoverage(
   const scripts: V8ScriptCoverage[] = [];
   let succeededPages = 0;
   for (const h of valid) {
+    const pageUrl = h.page.url();
     const { scripts: collected, ok } = await collectFromSession(h, streamPath);
-    if (ok) succeededPages++;
+    if (ok) {
+      succeededPages++;
+      if (collected.length === 0 && pageUrl && pageUrl !== 'about:blank') {
+        console.warn(
+          `[pwcov] Collected 0 scripts from page (${pageUrl}). Coverage may have attached after navigation started; use \`await handle.newPage()\` or \`await startCoverage(page)\` before \`page.goto()\`.`,
+        );
+      }
+    }
     scripts.push(...collected);
   }
 
@@ -255,7 +263,16 @@ export async function startContextCoverage(
   }
 
   const onNewPage = (popup: Page) => {
-    const p = track(popup).then(() => {});
+    const p = track(popup).then((h) => {
+      if (h) {
+        const url = popup.url();
+        if (url && url !== 'about:blank') {
+          console.warn(
+            `[pwcov] Coverage attached to page (${url}) after navigation had already started; initial scripts may be missed. Use \`await handle.newPage()\` or \`await startCoverage(page)\` before \`page.goto()\`.`,
+          );
+        }
+      }
+    });
     pendingAttaches.push(p);
   };
   context.on('page', onNewPage);

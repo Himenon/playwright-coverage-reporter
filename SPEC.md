@@ -193,7 +193,9 @@ Next.js（Webpack / Turbopack）が出力する SourceMap 内の `sources` パ�
 - `webpack://_N_E/./src/...` / `webpack://<pkg>/../../packages/ui/...` → ワークスペース基準でパス解決して正規化
 - `turbopack:///[project]/packages/ui/...` → `packages/ui/...`
 - `?xxxx`（Webpack ローダークエリ）の除去、`node_modules/`・`webpack/runtime/`・`.next/` 内部生成コードの自動除外
-- ブラウザへ `.map` ファイルを公開配信しない設定でも、URL `/_next/static/...` をローカルディスクの `<appBuildDir>/.next/static/.../*.map` へ直接マッピングして高速読込する。
+- ブラウザへ `.map` ファイルを公開配信しない設定でも、URL `/_next/static/...` や `staticDirs` マッピングをローカルディスクの `.map` へ直接マッピングして高速読込する。
+- SourceMap の解決優先順位は **ローカルディスク `.map` → HTTP 経由で取得した `SourceMapRaw`（`buildDir` / `staticDirs` から `mapDir` を復元し、解決不能な相対パスは走査済み `ir.Files` に対してサフィックス照合）→ インライン `data:` URI** とする。
+- 分岐（三項演算子 `? :`・論理演算子 `||` / `&&` / `??`）の列範囲は式前後の空白・区切り記号を除いた半開区間 `[StartCol, EndCol)` として扱い、未実行分岐直後の空白トークンによる誤加算を防ぐ。
 
 ---
 

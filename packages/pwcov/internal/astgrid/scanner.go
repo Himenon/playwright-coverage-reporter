@@ -84,6 +84,23 @@ func byteToUTF16Col(line string, byteIdx int) int {
 	return col
 }
 
+// trimExprByteRange shrinks [start, end) to exclude surrounding whitespace and trailing `;`.
+func trimExprByteRange(line string, start, end int) (int, int) {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(line) {
+		end = len(line)
+	}
+	for start < end && (line[start] == ' ' || line[start] == '\t') {
+		start++
+	}
+	for end > start && (line[end-1] == ' ' || line[end-1] == '\t' || line[end-1] == ';') {
+		end--
+	}
+	return start, end
+}
+
 // ScanSource parses a single TS/TSX/JS/JSX source buffer into a Canonical FileCoverage grid
 // with all execution counts initialized to zero (ready for V8 projection or 0% untouched reporting).
 func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverage {
@@ -184,7 +201,6 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 		if idx < len(rawLines) {
 			origLine = rawLines[idx]
 		}
-		lineUTF16Len := byteToUTF16Col(origLine, len(origLine))
 
 		// Detect functions & class methods.
 		if m := reFuncDecl.FindStringSubmatchIndex(rawLine); m != nil {
@@ -314,15 +330,17 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 				if i+1 < len(locs) {
 					rightEnd = locs[i+1][0]
 				}
+				ls, le := trimExprByteRange(rawLine, leftStart, loc[0])
+				rs, re := trimExprByteRange(rawLine, loc[1], rightEnd)
 				fc.Branches = append(fc.Branches,
 					model.BranchCoverage{
 						ID: branchID, Arm: 0,
-						StartLine: lineNum, StartCol: byteToUTF16Col(origLine, leftStart), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, loc[0]),
+						StartLine: lineNum, StartCol: byteToUTF16Col(origLine, ls), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, le),
 						Counts: model.ProjectCounts{},
 					},
 					model.BranchCoverage{
 						ID: branchID, Arm: 1,
-						StartLine: lineNum, StartCol: byteToUTF16Col(origLine, loc[1]), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, rightEnd),
+						StartLine: lineNum, StartCol: byteToUTF16Col(origLine, rs), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, re),
 						Counts: model.ProjectCounts{},
 					},
 				)
@@ -349,15 +367,17 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 				continue
 			}
 			colonByte := qIdx + 1 + colonRel
+			arm0Start, arm0End := trimExprByteRange(rawLine, qIdx+1, colonByte)
+			arm1Start, arm1End := trimExprByteRange(rawLine, colonByte+1, len(rawLine))
 			fc.Branches = append(fc.Branches,
 				model.BranchCoverage{
 					ID: branchID, Arm: 0,
-					StartLine: lineNum, StartCol: byteToUTF16Col(origLine, qIdx+1), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, colonByte),
+					StartLine: lineNum, StartCol: byteToUTF16Col(origLine, arm0Start), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, arm0End),
 					Counts: model.ProjectCounts{},
 				},
 				model.BranchCoverage{
 					ID: branchID, Arm: 1,
-					StartLine: lineNum, StartCol: byteToUTF16Col(origLine, colonByte+1), EndLine: lineNum, EndCol: lineUTF16Len,
+					StartLine: lineNum, StartCol: byteToUTF16Col(origLine, arm1Start), EndLine: lineNum, EndCol: byteToUTF16Col(origLine, arm1End),
 					Counts: model.ProjectCounts{},
 				},
 			)

@@ -193,19 +193,35 @@ export class Greeter {
 		}
 	}
 
-	// Verify line 7 `||` branch Arm 0 (left) is before `||` and Arm 1 (right) is after `||` in UTF-16 columns.
+	// Verify line 7 `||` branch Arm 0 (left) is before `||` (trimmed of trailing space) and Arm 1 (right) is after `||` in UTF-16 columns.
 	foundLogical := false
 	for _, br := range fc.Branches {
 		if br.StartLine == 7 && br.Arm == 0 {
 			foundLogical = true
-			// `    return "こんにちは " + name || "anon";` -> `||` starts at UTF-16 col 27 (NOT UTF-8 byte 37!)
-			if br.EndCol != 27 {
-				t.Fatalf("expected UTF-16 EndCol=27 for logical || left arm on Japanese line, got %d", br.EndCol)
+			// `    return "こんにちは " + name || "anon";` -> `name` ends at UTF-16 col 26 (NOT UTF-8 byte 36!)
+			if br.EndCol != 26 {
+				t.Fatalf("expected UTF-16 EndCol=26 for trimmed logical || left arm on Japanese line, got %d", br.EndCol)
 			}
 		}
 	}
 	if !foundLogical {
 		t.Fatalf("expected logical || branch on line 7, got %+v", fc.Branches)
+	}
+}
+
+func TestScanSourceTrimsSingleLineTernaryBranchArms(t *testing.T) {
+	src := "const picked2 = calledArrow(1) > 5 ? 'yes' : 'no';\n"
+	fc := ScanSource("src/main.ts", "root", []byte(src))
+	if len(fc.Branches) != 2 {
+		t.Fatalf("expected 2 ternary branch arms, got %d: %+v", len(fc.Branches), fc.Branches)
+	}
+	// `'yes'` is at UTF-16 cols [37, 42), excluding spaces around `?` and `:`.
+	if fc.Branches[0].StartCol != 37 || fc.Branches[0].EndCol != 42 {
+		t.Fatalf("expected Arm 0 ('yes') range [37, 42), got [%d, %d)", fc.Branches[0].StartCol, fc.Branches[0].EndCol)
+	}
+	// `'no'` is at UTF-16 cols [45, 49), excluding space after `:` and trailing `;`.
+	if fc.Branches[1].StartCol != 45 || fc.Branches[1].EndCol != 49 {
+		t.Fatalf("expected Arm 1 ('no') range [45, 49), got [%d, %d)", fc.Branches[1].StartCol, fc.Branches[1].EndCol)
 	}
 }
 

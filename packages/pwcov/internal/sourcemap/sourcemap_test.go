@@ -2,6 +2,8 @@ package sourcemap
 
 import (
 	"encoding/base64"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/astgrid"
@@ -367,5 +369,152 @@ func TestNormalizeSourcePathWindowsAndCustomWorkspaceRoots(t *testing.T) {
 	got2, ok2 := NormalizeSourcePathWithOptions("libs/core/src/util.ts", "/repo", "apps/web", "", []string{"libs/core"})
 	if !ok2 || got2 != "libs/core/src/util.ts" {
 		t.Fatalf("expected custom workspace root libs/core not to be prefixed with appRoot, got (%q, %v)", got2, ok2)
+	}
+}
+
+func TestHTTPSourceMapRawWithRelativeSourcesResolvesViaBuildDirAndFallback(t *testing.T) {
+	// Reproduces v0.2.1 Regression #1:
+	// tsc --sourceMap emits relative `sources: ["../../src/main.ts"]` for `out/static/main.js`,
+	// served via HTTP at `http://127.0.0.1:4599/_next/static/main.js` (and `/plainjs/main.js`).
+	// Both with HTTP-fetched SourceMapRaw and with/without disk `.map`, hits must be > 0.
+	tmp := t.TempDir()
+	origTS := "export const a = 1;\nexport const b = 2;\n"
+	compiledJS := "export const a = 1;\nexport const b = 2;\n//# sourceMappingURL=main.js.map\n"
+	rawMap := `{"version":3,"file":"main.js","sourceRoot":"","sources":["../../src/main.ts"],"mappings":"AAAA;AACA"}`
+
+	if err := os.MkdirAll(filepath.Join(tmp, "out", "static"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "out", "static", "main.js"), []byte(compiledJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Subcase A: HTTP SourceMapRaw + buildDir, NO disk .map (tests inferMapDir for http:// URLs)
+	t.Run("http SourceMapRaw with buildDir derives mapDir", func(t *testing.T) {
+		ir := model.NewCoverageIR(tmp)
+		ir.Files["src/main.ts"] = astgrid.ScanSource("src/main.ts", "root", []byte(origTS))
+
+		cm := merger.NewChunkMerger()
+		cm.AddScript("Desktop Chrome", model.EnvCSR, merger.V8ScriptCoverage{
+			URL:          "http://127.0.0.1:4599/_next/static/main.js",
+			Source:       compiledJS,
+			SourceMapRaw: rawMap,
+			Functions: []merger.V8Function{{
+				FunctionName: "",
+				Ranges:       []merger.V8Range{{StartOffset: 0, EndOffset: len(compiledJS), Count: 2}},
+			}},
+		})
+
+		stats := ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{
+			MonorepoRoot: tmp,
+			BuildDir:     filepath.Join(tmp, "out"),
+			HasInclude:   true,
+		})
+		if stats.LineHitsProjected == 0 {
+			t.Fatalf("expected hits > 0, got stats=%+v", stats)
+		}
+		if ir.Files["src/main.ts"].Lines[1]["Desktop Chrome"].CSR != 2 {
+			t.Fatalf("expected line 1 CSR=2, got %+v", ir.Files["src/main.ts"].Lines[1])
+		}
+	})
+
+	// Subcase B: HTTP SourceMapRaw + disk .map present (prefers disk .map with exact mapDir)
+	t.Run("prefers disk sourcemap when available", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(tmp, "out", "static", "main.js.map"), []byte(rawMap), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ir := model.NewCoverageIR(tmp)
+		ir.Files["src/main.ts"] = astgrid.ScanSource("src/main.ts", "root", []byte(origTS))
+
+		cm := merger.NewChunkMerger()
+		cm.AddScript("Desktop Chrome", model.EnvCSR, merger.V8ScriptCoverage{
+			URL:          "http://127.0.0.1:4599/_next/static/main.js",
+			Source:       compiledJS,
+			SourceMapRaw: rawMap,
+			Functions: []merger.V8Function{{
+				FunctionName: "",
+				Ranges:       []merger.V8Range{{StartOffset: 0, EndOffset: len(compiledJS), Count: 3}},
+			}},
+		})
+
+		stats := ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{
+			MonorepoRoot: tmp,
+			BuildDir:     filepath.Join(tmp, "out"),
+			HasInclude:   true,
+		})
+		if stats.LineHitsProjected == 0 || ir.Files["src/main.ts"].Lines[1]["Desktop Chrome"].CSR != 3 {
+			t.Fatalf("expected line 1 CSR=3, got stats=%+v lines=%+v", stats, ir.Files["src/main.ts"].Lines)
+		}
+	})
+
+	// Subcase C: HTTP SourceMapRaw from arbitrary URL (/plainjs/main.js) with NO buildDir / staticDirs
+	// Falls back to matching relative suffix against scanned ir.Files.
+	t.Run("http SourceMapRaw without buildDir matches scanned files", func(t *testing.T) {
+		ir := model.NewCoverageIR(tmp)
+		ir.Files["src/main.ts"] = astgrid.ScanSource("src/main.ts", "root", []byte(origTS))
+
+		cm := merger.NewChunkMerger()
+		cm.AddScript("Desktop Chrome", model.EnvCSR, merger.V8ScriptCoverage{
+			URL:          "http://127.0.0.1:4599/plainjs/main.js",
+			Source:       compiledJS,
+			SourceMapRaw: rawMap,
+			Functions: []merger.V8Function{{
+				FunctionName: "",
+				Ranges:       []merger.V8Range{{StartOffset: 0, EndOffset: len(compiledJS), Count: 4}},
+			}},
+		})
+
+		stats := ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{
+			MonorepoRoot: tmp,
+			HasInclude:   true,
+		})
+		if stats.LineHitsProjected == 0 || ir.Files["src/main.ts"].Lines[1]["Desktop Chrome"].CSR != 4 {
+			t.Fatalf("expected fallback match line 1 CSR=4, got stats=%+v lines=%+v", stats, ir.Files["src/main.ts"].Lines)
+		}
+	})
+}
+
+func TestSingleLineTernaryUncoveredArmNotContaminatedByTrailingSpace(t *testing.T) {
+	// Reproduces v0.2.1 Finding #2:
+	// `const picked2 = calledArrow(1) > 5 ? 'yes' : 'no';`
+	// V8 marks `? 'yes'` (offsets 35..42) as count=0, while the trailing space at col 42 before `:`
+	// is in the outer executed range (count=1). Arm 0 (`'yes'`) must remain count=0.
+	origTS := "const picked2 = calledArrow(1) > 5 ? 'yes' : 'no';\n"
+	compiledJS := origTS
+	// Mappings:
+	// col 0  -> (1, 0)  : AAAA
+	// col 37 -> (1, 37) : qCAAqC  (`'yes'`)
+	// col 42 -> (1, 42) : KAAK    (space right before `:`)
+	// col 45 -> (1, 45) : GAAG    (`'no'`)
+	rawMap := `{"version":3,"sources":["src/ternary_inline.ts"],"mappings":"AAAA,qCAAqC,KAAK,GAAG"}`
+
+	ir := model.NewCoverageIR("/repo")
+	ir.Files["src/ternary_inline.ts"] = astgrid.ScanSource("src/ternary_inline.ts", "root", []byte(origTS))
+
+	cm := merger.NewChunkMerger()
+	cm.AddScript("Desktop Chrome", model.EnvCSR, merger.V8ScriptCoverage{
+		URL:          "http://127.0.0.1:4599/plainjs/ternary_inline.js",
+		Source:       compiledJS,
+		SourceMapRaw: rawMap,
+		Functions: []merger.V8Function{{
+			FunctionName: "",
+			Ranges: []merger.V8Range{
+				{StartOffset: 0, EndOffset: len(compiledJS), Count: 1},
+				{StartOffset: 35, EndOffset: 42, Count: 0},
+			},
+		}},
+	})
+
+	ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{MonorepoRoot: "/repo"})
+
+	fc := ir.Files["src/ternary_inline.ts"]
+	if len(fc.Branches) != 2 {
+		t.Fatalf("expected 2 ternary branch arms, got %d: %+v", len(fc.Branches), fc.Branches)
+	}
+	if fc.Branches[0].Counts["Desktop Chrome"].CSR != 0 {
+		t.Fatalf("expected uncovered Arm 0 ('yes') to have CSR=0, got %+v", fc.Branches[0])
+	}
+	if fc.Branches[1].Counts["Desktop Chrome"].CSR != 1 {
+		t.Fatalf("expected executed Arm 1 ('no') to have CSR=1, got %+v", fc.Branches[1])
 	}
 }

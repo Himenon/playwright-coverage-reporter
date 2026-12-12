@@ -81,6 +81,8 @@ export const test = base.extend<{ authedPage: Page }>({
 });
 ```
 
+> **移行の注意（v0.2.0 からの `startContextCoverage` 利用者向け）:** 従来 `const handle = await startContextCoverage(context); const page = await context.newPage();` のように `context.newPage()` を直接呼んでいた場合は、`const page = await handle.newPage();`（または `page.goto()` 前に `await handle.track(page)` / `await startCoverage(page)`）へ書き換えてください。`context.newPage()` の直接呼び出しでは `context.on('page')` による CDP アタッチが遷移に間に合わずスクリプトを取りこぼすことがあり、該当ケース（遷移後のアタッチ完了・0 スクリプト回収）では `[pwcov]` 警告を出力します。
+
 - **既定の除外**: `*.test.*` / `*.spec.*` / `*.stories.*`（および `node_modules` / `.next` / `.git` / `.pwcov` / パッケージ直下の `dist`・`build`・`coverage`）は、`exclude` を指定しても自動で除外されます（無効化したい場合は `useDefaultExcludes: false`）。
 - **外部ソースマップ（Next.js 以外 / Vite / 静的配信）**: `//# sourceMappingURL=...` の外部 `.map` は CSR 回収時に自動取得（チャンク単位で重複排除）され、HTTP 非公開の場合は `staticDirs: { '/assets/': 'dist/assets' }` でローカルディスクへマッピングできます。
 - **0 件時の診断ログ**: `pwcov finalize` は取り込みスクリプト数・SourceMap 解決件数・ヒット数を標準エラーへ出力し、0 件時に警告を出します（`failOnEmpty: true` で非ゼロ終了も可能）。

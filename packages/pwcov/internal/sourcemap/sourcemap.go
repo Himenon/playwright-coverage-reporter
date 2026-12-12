@@ -861,7 +861,7 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 						}
 
 						origSrc := sm.sourceAt(m.SrcIdx)
-						normPath, valid := NormalizeSourcePathWithOptions(origSrc, opts.MonorepoRoot, opts.AppRoot, mapDir, workspaceRoots)
+						normPath, valid := normalizeWithFallback(origSrc, opts.MonorepoRoot, opts.AppRoot, mapDir, workspaceRoots, ir.Files)
 						if !valid {
 							localUnnorm++
 							continue
@@ -894,7 +894,7 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 					if !ok {
 						continue
 					}
-					normPath, valid := NormalizeSourcePathWithOptions(origSrc, opts.MonorepoRoot, opts.AppRoot, mapDir, workspaceRoots)
+					normPath, valid := normalizeWithFallback(origSrc, opts.MonorepoRoot, opts.AppRoot, mapDir, workspaceRoots, ir.Files)
 					if !valid {
 						continue
 					}
@@ -1046,7 +1046,8 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		}
 	}
 
-	// Project column-accurate hits onto matching Branches.
+	// Project column-accurate hits onto matching Branches (half-open [StartCol, EndCol) on end line
+	// so trailing whitespace / delimiters right after an uncovered branch arm do not contaminate it).
 	for _, h := range allCols {
 		fc := resolveFileCoverage(h.path)
 		if fc == nil {
@@ -1060,8 +1061,13 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 			if h.line == br.StartLine && h.col < br.StartCol {
 				continue
 			}
-			if h.line == br.EndLine && br.EndCol > 0 && h.col > br.EndCol {
-				continue
+			if h.line == br.EndLine && br.EndCol > 0 {
+				if br.EndCol > br.StartCol && h.col >= br.EndCol {
+					continue
+				}
+				if br.EndCol == br.StartCol && h.col > br.EndCol {
+					continue
+				}
 			}
 			if br.Counts == nil {
 				br.Counts = model.ProjectCounts{}
@@ -1088,30 +1094,26 @@ func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptio
 		scriptSrc = tryReadLocalScript(chunk.URL, opts.BuildDir, opts.StaticDirs)
 	}
 
-	if chunk.SourceMapRaw != "" {
-		if sm, err := Parse([]byte(chunk.SourceMapRaw)); err == nil {
-			mapDir := ""
-			if strings.HasPrefix(chunk.URL, "file://") {
-				if u, uErr := url.Parse(chunk.URL); uErr == nil {
-					p := u.Path
-					if len(p) >= 4 && p[0] == '/' && isWindowsDrivePath(p[1:]) {
-						p = p[1:]
-					}
-					mapDir = filepath.Dir(p)
-				}
-			} else if isAbsFilePath(chunk.URL) {
-				mapDir = filepath.Dir(chunk.URL)
-			}
-			return sm, scriptSrc, mapDir
-		}
-	}
-
 	mapURL := chunk.SourceMapURL
 	if mapURL == "" && scriptSrc != "" {
 		mapURL = extractSourceMappingURL(scriptSrc)
 	}
 
-	// 1. Inline base64 data URI sourcemap
+	// 1. Prefer local disk .map when present (gives exact filesystem mapDir for relative `sources`).
+	if data, mapPath := tryReadLocalSourceMap(chunk.URL, mapURL, opts.BuildDir, opts.StaticDirs); len(data) > 0 {
+		if sm, err := Parse(data); err == nil {
+			return sm, scriptSrc, filepath.Dir(mapPath)
+		}
+	}
+
+	// 2. Pre-fetched SourceMapRaw (e.g. NODE_V8_COVERAGE source-map-cache or HTTP-fetched .map).
+	if chunk.SourceMapRaw != "" {
+		if sm, err := Parse([]byte(chunk.SourceMapRaw)); err == nil {
+			return sm, scriptSrc, inferMapDir(chunk.URL, mapURL, opts.BuildDir, opts.StaticDirs)
+		}
+	}
+
+	// 3. Inline base64 data URI sourcemap.
 	if strings.HasPrefix(mapURL, "data:") {
 		if idx := strings.Index(mapURL, "base64,"); idx >= 0 {
 			if decoded, err := base64.StdEncoding.DecodeString(mapURL[idx+7:]); err == nil {
@@ -1122,14 +1124,66 @@ func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptio
 		}
 	}
 
-	// 2. Local disk .map lookup (Next.js .next/static & .next/server, or configured StaticDirs)
-	if data, mapPath := tryReadLocalSourceMap(chunk.URL, mapURL, opts.BuildDir, opts.StaticDirs); len(data) > 0 {
-		if sm, err := Parse(data); err == nil {
-			return sm, scriptSrc, filepath.Dir(mapPath)
+	return nil, scriptSrc, ""
+}
+
+// normalizeWithFallback runs NormalizeSourcePathWithOptions and, when an HTTP-fetched
+// SourceMap has no local mapDir (no buildDir/staticDirs configured) and uses relative `../`
+// sources (e.g. "../../src/main.ts"), safely matches against scanned workspace files.
+func normalizeWithFallback(rawSource, monorepoRoot, appRoot, mapDir string, workspaceRoots []string, scannedFiles map[string]*model.FileCoverage) (string, bool) {
+	if p, ok := NormalizeSourcePathWithOptions(rawSource, monorepoRoot, appRoot, mapDir, workspaceRoots); ok {
+		return p, true
+	}
+	if mapDir != "" {
+		return "", false
+	}
+	s := strings.ReplaceAll(strings.TrimSpace(rawSource), "\\", "/")
+	if !strings.HasPrefix(s, "../") {
+		return "", false
+	}
+	for strings.HasPrefix(s, "../") {
+		s = strings.TrimPrefix(s, "../")
+		clean := path.Clean(s)
+		if clean == "" || clean == "." || strings.Contains(clean, "node_modules/") {
+			continue
+		}
+		if _, exists := scannedFiles[clean]; exists {
+			return clean, true
+		}
+		if appRoot != "" && appRoot != "." {
+			joined := path.Clean(strings.Trim(strings.ReplaceAll(appRoot, "\\", "/"), "/") + "/" + clean)
+			if _, exists := scannedFiles[joined]; exists {
+				return joined, true
+			}
 		}
 	}
+	return "", false
+}
 
-	return nil, scriptSrc, ""
+// inferMapDir derives the best-effort local filesystem directory of a chunk's SourceMap
+// so relative `sources` (like "../../src/main.ts") can still be resolved when SourceMapRaw
+// was fetched over HTTP or read from NODE_V8_COVERAGE source-map-cache.
+func inferMapDir(scriptURL, mapURL, buildDir string, staticDirs map[string]string) string {
+	candidates := localScriptCandidates(scriptURL, buildDir, staticDirs)
+	for _, scriptPath := range candidates {
+		if mapURL != "" && !strings.HasPrefix(mapURL, "http://") && !strings.HasPrefix(mapURL, "https://") && !strings.HasPrefix(mapURL, "data:") {
+			mapPath := filepath.Join(filepath.Dir(scriptPath), filepath.FromSlash(mapURL))
+			if _, err := os.Stat(mapPath); err == nil {
+				return filepath.Dir(mapPath)
+			}
+		}
+		if _, err := os.Stat(scriptPath); err == nil {
+			return filepath.Dir(scriptPath)
+		}
+	}
+	if len(candidates) > 0 {
+		base := candidates[0]
+		if mapURL != "" && !strings.HasPrefix(mapURL, "http://") && !strings.HasPrefix(mapURL, "https://") && !strings.HasPrefix(mapURL, "data:") {
+			return filepath.Dir(filepath.Join(filepath.Dir(base), filepath.FromSlash(mapURL)))
+		}
+		return filepath.Dir(base)
+	}
+	return ""
 }
 
 func extractSourceMappingURL(src string) string {
