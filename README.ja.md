@@ -85,9 +85,47 @@ export const test = base.extend<{ authedPage: Page }>({
 
 - **既定の除外**: `*.test.*` / `*.spec.*` / `*.stories.*`（および `node_modules` / `.next` / `.git` / `.pwcov` / パッケージ直下の `dist`・`build`・`coverage`）は、`exclude` を指定しても自動で除外されます（無効化したい場合は `useDefaultExcludes: false`）。
 - **外部ソースマップ（Next.js 以外 / Vite / 静的配信）**: `//# sourceMappingURL=...` の外部 `.map` は CSR 回収時に自動取得（チャンク単位で重複排除）され、HTTP 非公開の場合は `staticDirs: { '/assets/': 'dist/assets' }` でローカルディスクへマッピングできます。
-- **0 件時の診断ログ**: `pwcov finalize` は取り込みスクリプト数・SourceMap 解決件数・ヒット数を標準エラーへ出力し、0 件時に警告を出します（`failOnEmpty: true` で非ゼロ終了も可能）。
+- **診断ログ**: `pwcov finalize` および `pwcov merge` は取り込み件数・`files=X (hit=Y)`・全体スコア（`merge`）を標準エラーへ出力し、0 件時や `server.v8CoverageDir` からの一致 0 件時に警告を出します。`verbose: true` を指定すると `unmapped` の理由別内訳と上位 URL も出力します（`failOnEmpty: true` で非ゼロ終了も可能）。
 
-> **`NODE_V8_COVERAGE` 利用時の注意:** Node.js はプロセスの正常終了時（`SIGTERM`）にカバレッジファイルを書き出します（`SIGKILL` では書き出されません）。Playwright の `webServer` 外でサーバーを起動している場合は、reporter の `onEnd` より前に実行される `globalTeardown` で `SIGTERM` を送り、サーバープロセスの終了を待ってください。
+### サーバープロセスの止め方（`NODE_V8_COVERAGE` の書き出し）
+
+Node.js の `NODE_V8_COVERAGE` はプロセスが `process.exit()` または自然終了するときだけ書き出されます。以下のケースではカバレッジが欠落するため注意してください。
+
+- **`SIGKILL` (`kill -9`)** では一切書き出されません。
+- **`SIGTERM` リスナーを持たない Node.js プロセス**は、`SIGTERM` 受信時に書き出さず終了します。
+- **`nodemon` の `SIGUSR2`** や **`tsx` / `pnpm`** を挟む構成では、数 MB のカバレッジ書き出し中に後続シグナルが割り込むと途中で止まることがあります。
+
+サーバープロセスに組み込みの preload ヘルパーを指定すると、これらのシグナルで安全に `process.exit(0)` を呼んで書き出しを完了できます（実例: [`examples/tsx-api-app`](./examples/tsx-api-app)）。
+
+```bash
+NODE_V8_COVERAGE=.pwcov/v8-server \
+  node --require @himenon/playwright-coverage-reporter/register server.js
+
+# tsx / pnpm / nodemon 経由の場合:
+NODE_V8_COVERAGE=.pwcov/v8-server \
+  NODE_OPTIONS="--require @himenon/playwright-coverage-reporter/register" \
+  tsx src/server.ts
+```
+
+この preload は `SIGTERM` / `SIGINT` / `SIGHUP` / `SIGUSR2` を捕捉し、アプリ独自のリスナーがなければ `process.exit(0)` を 1 回だけ呼び出し、書き出し中の重複シグナルを無視します。Playwright の `webServer` 外でサーバーを起動している場合は、reporter の `onEnd` より前に実行される `globalTeardown` で `SIGTERM` を送り、終了を待ってください。
+
+### 複数サーバープロセス（例: Next.js + `tsx` API サーバー）の同時計測
+
+複数の Node.js サーバーを計測する方法は 2 通りあります。
+
+1. **同一 `NODE_V8_COVERAGE` ディレクトリを共有する**: 全サーバーに同じ `NODE_V8_COVERAGE` を指定するだけで、`pwcov finalize` がすべての `coverage-<pid>-*.json` を自動取り込みします。
+2. **`server` を配列で指定する（プロセス別の内訳表示）**: `projectLabel` / `v8CoverageDir` / `buildDir` を分けて渡すと、レポート上でプロセス別の内訳を確認できます。
+
+```ts
+withCoverageReporter({
+  rootDir: '../..',
+  include: ['apps/**/src/**/*.{ts,tsx}'],
+  server: [
+    { v8CoverageDir: '.pwcov/v8-web', buildDir: 'apps/web/.next', projectLabel: '[Server: Web]' },
+    { v8CoverageDir: '.pwcov/v8-api', projectLabel: '[Server: API]' },
+  ],
+});
+```
 
 ### 3. Playwright Sharding の統合（CI 連携）
 

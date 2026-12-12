@@ -1,0 +1,16 @@
+{
+  "name": "@himenon/tsx-api-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@himenon/playwright-coverage-reporter": "workspace:*",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15"
+  }
+}

@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { test as base, expect } from '@playwright/test';
 import type { BrowserContext, CDPSession, Page, TestInfo } from '@playwright/test';
 import type { StreamRecord, V8ScriptCoverage } from './types.js';
+
+export type CoverageTestInfo = Pick<TestInfo, 'project'> &
+  Partial<Pick<TestInfo, 'title' | 'file'>>;
 
 /**
  * Opaque handle returned by `startCoverage(page)` and passed to `stopCoverage(handles, testInfo)`.
@@ -25,7 +29,7 @@ export interface ContextCoverageHandle {
   /** Explicitly attaches CDP coverage to an existing page and awaits readiness. */
   track: (page: Page) => Promise<CoverageHandle | null>;
   /** Waits for any pending attachments, collects coverage from all tracked pages, and writes JSONL. */
-  stop: (testInfo: Pick<TestInfo, 'project'>) => Promise<void>;
+  stop: (testInfo: CoverageTestInfo) => Promise<void>;
 }
 
 const emittedScriptKeys = new Set<string>();
@@ -140,7 +144,16 @@ async function collectFromSession(
     };
     const enriched: V8ScriptCoverage[] = [];
     for (const sc of result) {
-      if (!sc.url || sc.url.startsWith('node:') || sc.url.startsWith('extensions::')) {
+      if (
+        !sc.url ||
+        sc.url.startsWith('node:') ||
+        sc.url.startsWith('extensions::') ||
+        sc.url.startsWith('chrome-extension://') ||
+        sc.url.startsWith('devtools://') ||
+        sc.url.startsWith('chrome://') ||
+        sc.url.startsWith('chrome-error://') ||
+        sc.url.startsWith('wasm://')
+      ) {
         continue;
       }
       const meta = tracked.scriptMeta.get(sc.scriptId);
@@ -192,14 +205,51 @@ async function collectFromSession(
   }
 }
 
+function shouldWarnZeroScripts(pageUrl: string, testInfo: CoverageTestInfo): boolean {
+  if (!pageUrl || pageUrl === 'about:blank') {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(pageUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  const baseURL = testInfo.project?.use?.baseURL;
+  if (typeof baseURL === 'string' && baseURL.length > 0) {
+    try {
+      if (new URL(baseURL).origin !== parsed.origin) {
+        return false;
+      }
+    } catch {
+      // Ignore malformed baseURL.
+    }
+  }
+  return true;
+}
+
+function formatTestContext(testInfo: CoverageTestInfo): string {
+  const parts: string[] = [];
+  if (testInfo.title) {
+    parts.push(`"${testInfo.title}"`);
+  }
+  if (testInfo.file) {
+    parts.push(`(${testInfo.file})`);
+  }
+  return parts.length > 0 ? ` in test ${parts.join(' ')}` : '';
+}
+
 /**
  * Stops CDP V8 coverage on one or more `CoverageHandle`s and appends the collected
- * records to the CSR JSONL stream for `pwcov finalize`.
+ * records to the CSR JSONL (or `.jsonl.gz`) stream for `pwcov finalize`.
  * Must be called BEFORE `context.close()` / `page.close()`.
  */
 export async function stopCoverage(
   handles: CoverageHandle | Array<CoverageHandle | null | undefined> | null | undefined,
-  testInfo: Pick<TestInfo, 'project'>,
+  testInfo: CoverageTestInfo,
 ): Promise<void> {
   const list = Array.isArray(handles) ? handles : handles ? [handles] : [];
   const valid = list.filter((h): h is CoverageHandle => Boolean(h));
@@ -215,9 +265,9 @@ export async function stopCoverage(
     const { scripts: collected, ok } = await collectFromSession(h, streamPath);
     if (ok) {
       succeededPages++;
-      if (collected.length === 0 && pageUrl && pageUrl !== 'about:blank') {
+      if (collected.length === 0 && shouldWarnZeroScripts(pageUrl, testInfo)) {
         console.warn(
-          `[pwcov] Collected 0 scripts from page (${pageUrl}). Coverage may have attached after navigation started; use \`await handle.newPage()\` or \`await startCoverage(page)\` before \`page.goto()\`.`,
+          `[pwcov] Collected 0 scripts from page (${pageUrl})${formatTestContext(testInfo)}. Coverage may have attached after navigation started; use \`await handle.newPage()\` or \`await startCoverage(page)\` before \`page.goto()\`.`,
         );
       }
     }
@@ -226,7 +276,7 @@ export async function stopCoverage(
 
   if (succeededPages < valid.length) {
     console.warn(
-      `[pwcov] Collected coverage from ${succeededPages}/${valid.length} tracked page(s). Ensure stopCoverage() is called BEFORE context.close()/page.close().`,
+      `[pwcov] Collected coverage from ${succeededPages}/${valid.length} tracked page(s)${formatTestContext(testInfo)}. Ensure stopCoverage() is called BEFORE context.close()/page.close().`,
     );
   }
 
@@ -237,7 +287,12 @@ export async function stopCoverage(
       scripts,
     };
     mkdirSync(dirname(streamPath), { recursive: true });
-    appendFileSync(streamPath, JSON.stringify(record) + '\n', 'utf8');
+    const line = JSON.stringify(record) + '\n';
+    if (streamPath.endsWith('.gz')) {
+      appendFileSync(streamPath, gzipSync(line));
+    } else {
+      appendFileSync(streamPath, line, 'utf8');
+    }
   }
 }
 
@@ -284,7 +339,7 @@ export async function startContextCoverage(
       return page;
     },
     track,
-    async stop(testInfo: Pick<TestInfo, 'project'>): Promise<void> {
+    async stop(testInfo: CoverageTestInfo): Promise<void> {
       context.off('page', onNewPage);
       if (pendingAttaches.length > 0) {
         await Promise.allSettled(pendingAttaches);

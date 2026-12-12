@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -187,16 +188,20 @@ func runFinalize(args []string) error {
 	fs := flag.NewFlagSet("finalize", flag.ContinueOnError)
 	rootDir := fs.String("root", ".", "Monorepo or workspace root directory")
 	appRoot := fs.String("app-root", "", "Relative path to the Next.js/web app root (e.g. apps/web)")
-	buildDir := fs.String("build-dir", "", "Path to build output directory (e.g. apps/web/.next)")
+	var buildDirFlags multiFlag
+	fs.Var(&buildDirFlags, "build-dir", "Path to build output directory (e.g. apps/web/.next, repeatable)")
 	var staticDirFlags multiFlag
 	fs.Var(&staticDirFlags, "static-dir", "Map URL path prefix to local disk directory (prefix=dir, repeatable)")
 	include := fs.String("include", "", "Comma-separated include globs (POSIX)")
 	exclude := fs.String("exclude", "", "Comma-separated exclude globs (POSIX)")
 	noDefaultExcludes := fs.Bool("no-default-excludes", false, "Disable default *.test.* / *.spec.* / *.stories.* exclusions")
 	csrStream := fs.String("csr-stream", "", "Path to JSONL CSR coverage stream file")
-	ssrStream := fs.String("ssr-stream", "", "Path to JSONL SSR coverage stream file (from pwcov collect-cdp)")
-	skipPIDFile := fs.String("skip-pid-file", "", "Optional file containing PIDs already collected via CDP")
-	v8Dir := fs.String("v8-dir", "", "Path to NODE_V8_COVERAGE directory for server workers")
+	var ssrStreamFlags multiFlag
+	fs.Var(&ssrStreamFlags, "ssr-stream", "Path to JSONL SSR coverage stream file (from pwcov collect-cdp, repeatable)")
+	var skipPIDFileFlags multiFlag
+	fs.Var(&skipPIDFileFlags, "skip-pid-file", "Optional file containing PIDs already collected via CDP (repeatable)")
+	var v8DirFlags multiFlag
+	fs.Var(&v8DirFlags, "v8-dir", "Path to NODE_V8_COVERAGE directory (dir or label=dir, repeatable)")
 	cdpHost := fs.String("cdp-host", "127.0.0.1", "Node.js --inspect CDP host")
 	cdpPort := fs.Int("cdp-port", 0, "Node.js --inspect CDP port (0 to disable)")
 	ssrProject := fs.String("ssr-project", "[Server (SSR/ISR)]", "Playwright project label for server-side coverage")
@@ -218,6 +223,9 @@ func runFinalize(args []string) error {
 	absRoot, err := filepath.Abs(*rootDir)
 	if err != nil {
 		return err
+	}
+	if resolvedRoot, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+		absRoot = resolvedRoot
 	}
 	res, err := workspace.Discover(absRoot, nil)
 	if err != nil {
@@ -259,18 +267,20 @@ func runFinalize(args []string) error {
 		csrScripts += n
 	}
 
-	// 2. Collect SSR/ISR coverage via CDP (--inspect) stream or direct connection.
+	// 2. Collect SSR/ISR coverage via CDP (--inspect) stream(s) or direct connection.
 	skipPIDs := make(map[int]bool)
-	if *ssrStream != "" {
-		if n, err := v8ingest.IngestStreamFile(*ssrStream, cm); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("ingest ssr stream: %w", err)
-		} else if n > 0 {
-			ssrScripts += n
-			if *skipPIDFile != "" {
-				if rawPID, readErr := os.ReadFile(*skipPIDFile); readErr == nil {
-					if pid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && pid > 0 {
-						skipPIDs[pid] = true
-					}
+	if len(ssrStreamFlags) > 0 {
+		for _, streamPath := range ssrStreamFlags {
+			if n, err := v8ingest.IngestStreamFile(streamPath, cm); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("ingest ssr stream %s: %w", streamPath, err)
+			} else if n > 0 {
+				ssrScripts += n
+			}
+		}
+		for _, pidFile := range skipPIDFileFlags {
+			if rawPID, readErr := os.ReadFile(pidFile); readErr == nil {
+				if pid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && pid > 0 {
+					skipPIDs[pid] = true
 				}
 			}
 		}
@@ -293,27 +303,60 @@ func runFinalize(args []string) error {
 		cancel()
 	}
 
-	// 3. Complement with NODE_V8_COVERAGE directory (with PID deduplication).
-	if *v8Dir != "" {
-		ingested, _, err := v8ingest.IngestNodeV8Dir(*v8Dir, *ssrProject, skipPIDs, cm)
-		if err != nil {
-			return fmt.Errorf("ingest NODE_V8_COVERAGE: %w", err)
+	// 3. Complement with NODE_V8_COVERAGE directory/directories (with PID deduplication).
+	v8DirScripts := 0
+	for _, entry := range v8DirFlags {
+		label := *ssrProject
+		dir := entry
+		if eq := strings.IndexByte(entry, '='); eq > 0 && !filepath.IsAbs(entry[:eq]) {
+			if candidateLabel := strings.TrimSpace(entry[:eq]); candidateLabel != "" {
+				label = candidateLabel
+				dir = strings.TrimSpace(entry[eq+1:])
+			}
 		}
+		ingested, _, err := v8ingest.IngestNodeV8Dir(dir, label, skipPIDs, cm)
+		if err != nil {
+			return fmt.Errorf("ingest NODE_V8_COVERAGE (%s): %w", dir, err)
+		}
+		v8DirScripts += ingested
 		ssrScripts += ingested
 	}
 
 	// 4. Resolve SourceMaps ONCE per unique chunk (O(N_chunks)) in parallel.
+	resolvedBuildDirs := make([]string, 0, len(buildDirFlags))
+	for _, d := range buildDirFlags {
+		if absD, absErr := filepath.Abs(d); absErr == nil {
+			if evalD, evalErr := filepath.EvalSymlinks(absD); evalErr == nil {
+				resolvedBuildDirs = append(resolvedBuildDirs, evalD)
+				continue
+			}
+			resolvedBuildDirs = append(resolvedBuildDirs, absD)
+			continue
+		}
+		resolvedBuildDirs = append(resolvedBuildDirs, d)
+	}
+	resolvedStaticDirs := parseStaticDirs(staticDirFlags)
+	for k, d := range resolvedStaticDirs {
+		if absD, absErr := filepath.Abs(d); absErr == nil {
+			if evalD, evalErr := filepath.EvalSymlinks(absD); evalErr == nil {
+				resolvedStaticDirs[k] = evalD
+			} else {
+				resolvedStaticDirs[k] = absD
+			}
+		}
+	}
 	stats := sourcemap.ProjectChunks(cm.Finalize(), ir, res, sourcemap.ProjectOptions{
 		MonorepoRoot: absRoot,
 		AppRoot:      *appRoot,
-		BuildDir:     *buildDir,
-		StaticDirs:   parseStaticDirs(staticDirFlags),
+		BuildDirs:    resolvedBuildDirs,
+		StaticDirs:   resolvedStaticDirs,
 		HasInclude:   len(includeGlobs) > 0,
 	})
 
+	hitFiles := countHitFiles(ir)
 	fmt.Fprintf(
 		os.Stderr,
-		"[pwcov] finalize: scripts=%d (csr=%d, ssr=%d) chunks=%d (mapped=%d, unmapped=%d) hits=%d files=%d\n",
+		"[pwcov] finalize: scripts=%d (csr=%d, ssr=%d) chunks=%d (mapped=%d, unmapped=%d) hits=%d files=%d (hit=%d)\n",
 		csrScripts+ssrScripts,
 		csrScripts,
 		ssrScripts,
@@ -322,10 +365,32 @@ func runFinalize(args []string) error {
 		stats.ChunksWithoutMap,
 		stats.LineHitsProjected,
 		len(ir.Files),
+		hitFiles,
 	)
+	if len(v8DirFlags) > 0 && (v8DirScripts == 0 || stats.SSRLineHitsProjected == 0) {
+		fmt.Fprintf(
+			os.Stderr,
+			"[pwcov] warning: server.v8CoverageDir (%s) produced 0 matching server hits (v8Scripts=%d, ssrHits=%d). Ensure the server exits gracefully via process.exit(0) (not SIGKILL or unhandled SIGTERM/SIGUSR2) — consider `node --require @himenon/playwright-coverage-reporter/register`.\n",
+			strings.Join(v8DirFlags, ", "),
+			v8DirScripts,
+			stats.SSRLineHitsProjected,
+		)
+	}
 	if stats.ChunksWithoutMap > 0 && (*verbose || stats.LineHitsProjected == 0) {
-		limit := min(5, len(stats.UnresolvedURLs))
-		fmt.Fprintf(os.Stderr, "[pwcov] warning: %d chunk(s) had no resolvable SourceMap (e.g. %s)\n", stats.ChunksWithoutMap, strings.Join(stats.UnresolvedURLs[:limit], ", "))
+		if len(stats.UnmappedByReason) > 0 {
+			reasons := make([]string, 0, len(stats.UnmappedByReason))
+			for k, v := range stats.UnmappedByReason {
+				reasons = append(reasons, fmt.Sprintf("%s=%d", k, v))
+			}
+			sort.Strings(reasons)
+			fmt.Fprintf(os.Stderr, "[pwcov] unmapped breakdown (%d): %s\n", stats.ChunksWithoutMap, strings.Join(reasons, ", "))
+		}
+		limit := min(5, len(stats.TopUnmappedURLs))
+		topParts := make([]string, 0, limit)
+		for _, uc := range stats.TopUnmappedURLs[:limit] {
+			topParts = append(topParts, fmt.Sprintf("%s (%d)", uc.URL, uc.Count))
+		}
+		fmt.Fprintf(os.Stderr, "[pwcov] warning: %d chunk(s) had no resolvable SourceMap (top: %s)\n", stats.ChunksWithoutMap, strings.Join(topParts, ", "))
 	}
 	if *verbose && stats.DroppedOutOfInclude > 0 {
 		limit := min(5, len(stats.DroppedOutOfIncludeSamples))
@@ -387,6 +452,7 @@ func runMerge(args []string) error {
 		return fmt.Errorf("--inputs is required")
 	}
 
+	shardCount := countMatchedGlobFiles(patterns)
 	merged, err := shard.MergeGlob(patterns)
 	if err != nil {
 		return err
@@ -397,6 +463,9 @@ func runMerge(args []string) error {
 		absRoot, err = filepath.Abs(*rootDir)
 		if err != nil {
 			return err
+		}
+		if resolvedRoot, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+			absRoot = resolvedRoot
 		}
 		res, err := workspace.Discover(absRoot, nil)
 		if err == nil {
@@ -430,7 +499,56 @@ func runMerge(args []string) error {
 		return err
 	}
 
+	sum := merged.Summarize("", "", model.EnvAll)
+	hitFiles := countHitFiles(merged)
+	fmt.Fprintf(
+		os.Stderr,
+		"[pwcov] merge: shards=%d files=%d (hit=%d) lines=%.2f%% (%d/%d) functions=%.2f%% (%d/%d) branches=%.2f%% (%d/%d)\n",
+		shardCount,
+		len(merged.Files),
+		hitFiles,
+		sum.Lines.Pct, sum.Lines.Covered, sum.Lines.Total,
+		sum.Functions.Pct, sum.Functions.Covered, sum.Functions.Total,
+		sum.Branches.Pct, sum.Branches.Covered, sum.Branches.Total,
+	)
+
 	return checkThresholds(merged, *thresholdLines, *thresholdFuncs, *thresholdBranches)
+}
+
+func countHitFiles(ir *model.CoverageIR) int {
+	hits := 0
+	for _, fc := range ir.Files {
+		fileHit := false
+		for _, pc := range fc.Lines {
+			for _, ec := range pc {
+				if ec.CSR > 0 || ec.SSR > 0 {
+					fileHit = true
+					break
+				}
+			}
+			if fileHit {
+				break
+			}
+		}
+		if fileHit {
+			hits++
+		}
+	}
+	return hits
+}
+
+func countMatchedGlobFiles(patterns []string) int {
+	seen := make(map[string]bool)
+	for _, p := range patterns {
+		matches, err := filepath.Glob(p)
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			seen[m] = true
+		}
+	}
+	return len(seen)
 }
 
 func checkThresholds(ir *model.CoverageIR, minLines, minFuncs, minBranches float64) error {

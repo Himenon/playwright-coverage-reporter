@@ -46,6 +46,11 @@
       "types": "./dist/test.d.ts",
       "import": "./dist/test.js",
       "default": "./dist/test.js"
+    },
+    "./register": {
+      "require": "./bin/register.cjs",
+      "import": "./bin/register.cjs",
+      "default": "./bin/register.cjs"
     }
   },
   "publishConfig": {

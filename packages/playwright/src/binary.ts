@@ -63,21 +63,44 @@ export interface FinalizeArgsInput {
   options: CoverageReporterOptions;
   csrStreamPath: string;
   ssrStreamPath?: string;
+  ssrStreamPaths?: string[];
   skipPidFilePath?: string;
+  skipPidFilePaths?: string[];
   shard?: { current: number; total: number } | null;
   shardOutPath?: string;
 }
 
+export function normalizeServerOptions(
+  server: CoverageReporterOptions['server'],
+): Array<NonNullable<Exclude<CoverageReporterOptions['server'], unknown[]>>> {
+  if (!server) {
+    return [];
+  }
+  return Array.isArray(server) ? server : [server];
+}
+
 export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
-  const { options, csrStreamPath, ssrStreamPath, skipPidFilePath, shard, shardOutPath } = input;
+  const {
+    options,
+    csrStreamPath,
+    ssrStreamPath,
+    ssrStreamPaths,
+    skipPidFilePath,
+    skipPidFilePaths,
+    shard,
+    shardOutPath,
+  } = input;
   const args: string[] = ['finalize'];
+  const servers = normalizeServerOptions(options.server);
 
   args.push('--root', options.rootDir ?? process.cwd());
   if (options.appRoot) {
     args.push('--app-root', options.appRoot);
   }
-  if (options.server?.buildDir) {
-    args.push('--build-dir', options.server.buildDir);
+  for (const srv of servers) {
+    if (srv.buildDir) {
+      args.push('--build-dir', srv.buildDir);
+    }
   }
   if (options.include && options.include.length > 0) {
     args.push('--include', options.include.join(','));
@@ -96,21 +119,36 @@ export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
   if (csrStreamPath) {
     args.push('--csr-stream', csrStreamPath);
   }
-  if (ssrStreamPath) {
-    args.push('--ssr-stream', ssrStreamPath);
+  const allSsrStreams = [...(ssrStreamPath ? [ssrStreamPath] : []), ...(ssrStreamPaths ?? [])];
+  for (const p of allSsrStreams) {
+    if (p) {
+      args.push('--ssr-stream', p);
+    }
   }
-  if (skipPidFilePath) {
-    args.push('--skip-pid-file', skipPidFilePath);
+  const allSkipPidFiles = [
+    ...(skipPidFilePath ? [skipPidFilePath] : []),
+    ...(skipPidFilePaths ?? []),
+  ];
+  for (const p of allSkipPidFiles) {
+    if (p) {
+      args.push('--skip-pid-file', p);
+    }
   }
-  if (options.server?.v8CoverageDir) {
-    args.push('--v8-dir', options.server.v8CoverageDir);
+  for (const srv of servers) {
+    if (srv.v8CoverageDir) {
+      const value =
+        servers.length > 1 && srv.projectLabel
+          ? `${srv.projectLabel}=${srv.v8CoverageDir}`
+          : srv.v8CoverageDir;
+      args.push('--v8-dir', value);
+    }
   }
-  if (!ssrStreamPath && options.server?.cdp?.port) {
-    args.push('--cdp-host', options.server.cdp.host ?? '127.0.0.1');
-    args.push('--cdp-port', String(options.server.cdp.port));
+  if (allSsrStreams.length === 0 && servers.length === 1 && servers[0]?.cdp?.port) {
+    args.push('--cdp-host', servers[0].cdp.host ?? '127.0.0.1');
+    args.push('--cdp-port', String(servers[0].cdp.port));
   }
-  if (options.server?.projectLabel) {
-    args.push('--ssr-project', options.server.projectLabel);
+  if (servers.length === 1 && servers[0]?.projectLabel) {
+    args.push('--ssr-project', servers[0].projectLabel);
   }
   if (shard && shard.total > 1) {
     args.push('--shard-index', String(shard.current));

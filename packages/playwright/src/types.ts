@@ -27,8 +27,8 @@ export interface CoverageReporterOptions {
   useDefaultExcludes?: boolean;
   /** Map URL path prefixes to local disk directories for external .map lookup (e.g. { "/assets/": "dist/assets" }) */
   staticDirs?: Record<string, string>;
-  /** Next.js / Node.js server-side (SSR/ISR) coverage options */
-  server?: ServerCoverageOptions;
+  /** Next.js / Node.js server-side (SSR/ISR/API) coverage options (single server or multiple servers) */
+  server?: ServerCoverageOptions | ServerCoverageOptions[];
   /** Output directory for final reports (default: "./coverage") */
   outputDir?: string;
   /** Temporary directory for shard JSONL streams and .cov.gz artifacts (default: "./.pwcov") */

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildFinalizeArgs,
+  CoverageReporter,
   coverageFixture,
   getPlatformPackageName,
   startContextCoverage,
@@ -150,4 +151,38 @@ await test('buildFinalizeArgs omits threshold flags on sharded runs and forwards
   assert.ok(shardedArgs.includes('--fail-on-empty'));
   assert.ok(shardedArgs.includes('--static-dir'));
   assert.ok(shardedArgs.includes('/plainjs/=dist/plainjs'));
+});
+
+await test('buildFinalizeArgs supports multiple server entries with distinct labels and buildDirs', () => {
+  const args = buildFinalizeArgs({
+    options: {
+      rootDir: '/repo',
+      server: [
+        {
+          v8CoverageDir: '.pwcov/v8-web',
+          buildDir: 'apps/web/.next',
+          projectLabel: '[Server: Web]',
+        },
+        {
+          v8CoverageDir: '.pwcov/v8-api',
+          projectLabel: '[Server: API]',
+        },
+      ],
+    },
+    csrStreamPath: '/repo/.pwcov/csr-local.jsonl.gz',
+  });
+  assert.ok(args.includes('--build-dir'));
+  assert.ok(args.includes('apps/web/.next'));
+  assert.ok(args.includes('[Server: Web]=.pwcov/v8-web'));
+  assert.ok(args.includes('[Server: API]=.pwcov/v8-api'));
+});
+
+await test('CoverageReporter skips finalize when zero tests were executed (e.g. playwright test --list)', async () => {
+  const reporter = new CoverageReporter({
+    rootDir: '/nonexistent-dir-that-would-fail-finalize',
+    binaryPath: '/nonexistent-pwcov-binary',
+  });
+  reporter.onBegin({ shard: null });
+  // No onTestBegin calls -> onEnd must return without invoking pwcov
+  await reporter.onEnd({ status: 'passed' });
 });

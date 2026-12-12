@@ -195,7 +195,12 @@ Next.js（Webpack / Turbopack）が出力する SourceMap 内の `sources` パ�
 - `?xxxx`（Webpack ローダークエリ）の除去、`node_modules/`・`webpack/runtime/`・`.next/` 内部生成コードの自動除外
 - ブラウザへ `.map` ファイルを公開配信しない設定でも、URL `/_next/static/...` や `staticDirs` マッピングをローカルディスクの `.map` へ直接マッピングして高速読込する。
 - SourceMap の解決優先順位は **ローカルディスク `.map` → HTTP 経由で取得した `SourceMapRaw`（`buildDir` / `staticDirs` から `mapDir` を復元し、解決不能な相対パスは走査済み `ir.Files` に対してサフィックス照合）→ インライン `data:` URI** とする。
+- `NODE_V8_COVERAGE` の `source-map-cache` が `lineLengths` を提供する場合（`tsx` / `esbuild-register` 等のランタイムトランスパイル）は、ディスク上の元 `.ts` ファイルではなく `lineLengths` から `OffsetIndex` を構築し、バンドラ合成ヘルパー関数（`__name` 等）は関数母数から除外する。
 - 分岐（三項演算子 `? :`・論理演算子 `||` / `&&` / `??`）の列範囲は式前後の空白・区切り記号を除いた半開区間 `[StartCol, EndCol)` として扱い、未実行分岐直後の空白トークンによる誤加算を防ぐ。
+- ブラウザ側 CSR ストリームは連結 gzip 形式（`csr-*.jsonl.gz`）で書き出して大規模 Shard のディスク消費を抑え、`pwcov` の `IngestStreamFile` は gzip マジックバイトを自動判別して `.jsonl` / `.jsonl.gz` の双方を読み込む。
+- 複数サーバープロセス（例: Next.js + `tsx` API サーバー）に対応するため、`server` オプションは単体または配列（`ServerCoverageOptions | ServerCoverageOptions[]`）を受け取り、CLI では `--v8-dir`（`label=dir` 形式対応）・`--build-dir`・`--ssr-stream`・`--skip-pid-file` を繰り返し指定できる。
+- `NODE_V8_COVERAGE` の安全な書き出し補助として `@himenon/playwright-coverage-reporter/register`（`SIGTERM`/`SIGINT`/`SIGHUP`/`SIGUSR2` 時に他リスナーが無ければ `process.exit(0)` を1回だけ呼ぶ preload）を提供する。
+- `pwcov finalize` / `pwcov merge` は `files=X (hit=Y)` や全体カバレッジ率を標準エラーへ出力し、`--verbose` 時は `unmapped` の理由別内訳と上位 URL を出力する。また `playwright test --list` など実行テスト数が 0 件の場合は `finalize` をスキップする。
 
 ---
 

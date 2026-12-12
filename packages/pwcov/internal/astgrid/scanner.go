@@ -157,13 +157,17 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 
 		// Track multi-line non-brace type aliases (e.g. `type Role =\n  | 'admin'\n  | 'user';`).
 		if inTypeAliasExpr {
-			if strings.HasSuffix(trimmed, ";") {
-				inTypeAliasExpr = false
-			} else if !strings.HasPrefix(trimmed, "|") && !strings.HasPrefix(trimmed, "&") {
-				inTypeAliasExpr = false
-			} else {
+			if strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "&") {
+				if strings.HasSuffix(trimmed, ";") {
+					inTypeAliasExpr = false
+				}
 				continue
 			}
+			if strings.HasSuffix(trimmed, ";") && !startsRuntimeStatement(trimmed) {
+				inTypeAliasExpr = false
+				continue
+			}
+			inTypeAliasExpr = false
 		}
 
 		if isTypeOnlyLine(trimmed) || isInlineParamTypeBlockStart(trimmed) {
@@ -807,6 +811,19 @@ func matchDoubleStar(pattern, target string) bool {
 	patSegs := strings.Split(strings.TrimPrefix(pattern, "./"), "/")
 	tgtSegs := strings.Split(strings.TrimPrefix(target, "./"), "/")
 	return matchSegs(patSegs, tgtSegs)
+}
+
+func startsRuntimeStatement(trimmed string) bool {
+	for _, kw := range []string{
+		"export ", "import ", "const ", "let ", "var ", "function ", "async ",
+		"class ", "return ", "if ", "if(", "for ", "for(", "while ", "while(",
+		"switch ", "switch(", "throw ", "try ", "try{", "await ", "yield ",
+	} {
+		if strings.HasPrefix(trimmed, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchSegs(pat, tgt []string) bool {

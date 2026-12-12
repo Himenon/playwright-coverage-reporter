@@ -225,6 +225,31 @@ func TestScanSourceTrimsSingleLineTernaryBranchArms(t *testing.T) {
 	}
 }
 
+func TestScanSourceSkipsMultilineUnionTypeAlias(t *testing.T) {
+	// Reproduces v0.2.2 Finding #2: multiline union type alias ending with `;`
+	// must NOT register the final `| 'b';` line as executable.
+	src := `export type Mode =
+  | 'a'
+  | 'b';
+
+export function handle(mode: Mode): string {
+  return mode;
+}
+`
+	fc := ScanSource("src/handler.ts", "root", []byte(src))
+	for _, nonExec := range []int{1, 2, 3} {
+		if _, exists := fc.Lines[nonExec]; exists {
+			t.Fatalf("type-only line %d should not be executable, got lines=%+v", nonExec, fc.Lines)
+		}
+	}
+	if _, exists := fc.Lines[5]; !exists {
+		t.Fatalf("expected function line 5 to be executable")
+	}
+	if _, exists := fc.Lines[6]; !exists {
+		t.Fatalf("expected return line 6 to be executable")
+	}
+}
+
 func TestScanWorkspaceKeepsDefaultTestExcludesAndAllowsNestedBuildDir(t *testing.T) {
 	// Reproduces Findings #4 and #5:
 	// - Adding `exclude: ['**/__mocks__/**']` must NOT stop excluding `*.test.ts`

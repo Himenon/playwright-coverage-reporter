@@ -601,9 +601,16 @@ type ProjectOptions struct {
 	MonorepoRoot string
 	AppRoot      string            // e.g. "apps/web" (used to resolve webpack://_N_E/./src/... paths)
 	BuildDir     string            // e.g. "/repo/apps/web/.next" for local .map resolution
+	BuildDirs    []string          // Optional multiple build directories (for multi-server setups)
 	StaticDirs   map[string]string // Optional URL prefix -> disk dir map (e.g. "/assets/" -> "dist/assets")
 	HasInclude   bool              // When true, hits for files not present in ir.Files (ScanWorkspace) are discarded
 	Workers      int
+}
+
+// URLCount holds a URL and how many chunks/occurrences it had.
+type URLCount struct {
+	URL   string
+	Count int
 }
 
 // ProjectStats reports diagnostic counts from SourceMap resolution and projection.
@@ -611,12 +618,15 @@ type ProjectStats struct {
 	ChunksTotal                int
 	ChunksWithMap              int
 	ChunksWithoutMap           int
+	UnmappedByReason           map[string]int
+	TopUnmappedURLs            []URLCount
 	UnresolvedURLs             []string
 	DroppedOutOfInclude        int
 	DroppedOutOfIncludeSamples []string
 	DroppedUnnormalized        int
 	LineHitsProjected          int
 	FunctionHitsProjected      int
+	SSRLineHitsProjected       int
 }
 
 func hasPositiveCount(pc model.ProjectCounts) bool {
@@ -715,7 +725,8 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		allLines       []lineHit
 		allCols        []colHit
 		allFuncs       []funcHit
-		unresolvedSet  = make(map[string]bool)
+		unresolvedCnt  = make(map[string]int)
+		unmappedReason = make(map[string]int)
 		chunksTotal    int
 		chunksWithMap  int
 		chunksNoMap    int
@@ -734,6 +745,7 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 			localNoMap := 0
 			localUnnorm := 0
 			var localUnresolved []string
+			localReasons := make(map[string]int)
 
 			for chunk := range jobs {
 				if isIgnoredScriptURL(chunk.URL) || len(chunk.Segments) == 0 {
@@ -742,15 +754,23 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 				localTotal++
 				sm, scriptSrc, mapDir := resolveChunkSourceMapAndSource(chunk, opts)
 				var oi *OffsetIndex
-				if scriptSrc != "" {
-					oi = NewOffsetIndex(scriptSrc)
+				// When Node.js `source-map-cache` provides `LineLengths` for runtime-transpiled code
+				// (e.g. tsx, ts-node, esbuild-register), `chunk.URL` points to the original `.ts` file
+				// on disk, NOT the transpiled JS executed by V8. Always prefer `chunk.Source` (exact V8
+				// script text) or `chunk.LineLengths` (exact V8 generated line layout) over disk reads.
+				if chunk.Source != "" {
+					oi = NewOffsetIndex(chunk.Source)
 				} else if len(chunk.LineLengths) > 0 {
 					oi = NewOffsetIndexFromLineLengths(chunk.LineLengths)
+					scriptSrc = ""
+				} else if scriptSrc != "" {
+					oi = NewOffsetIndex(scriptSrc)
 				}
 
 				if sm == nil {
 					localNoMap++
 					localUnresolved = append(localUnresolved, chunk.URL)
+					localReasons[classifyUnmappedURL(chunk.URL)]++
 					// Fallback: if chunk URL directly maps to a workspace source file without sourcemap.
 					if norm, ok := NormalizeSourcePathWithOptions(chunk.URL, opts.MonorepoRoot, opts.AppRoot, "", workspaceRoots); ok && oi != nil {
 						lineMax := make(map[int]model.ProjectCounts)
@@ -889,6 +909,9 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 
 				// Project V8 FunctionCoverage directly using ranges[0] counts (never from outer line hits).
 				for _, fn := range chunk.Functions {
+					if isBundlerHelperFunction(fn.FunctionName) {
+						continue
+					}
 					genLine, genCol := oi.PositionFor(fn.StartOffset)
 					origSrc, origLine, origCol, ok := sm.OriginalPositionFor(genLine, genCol)
 					if !ok {
@@ -920,7 +943,10 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 			chunksNoMap += localNoMap
 			droppedUnnorm += localUnnorm
 			for _, u := range localUnresolved {
-				unresolvedSet[u] = true
+				unresolvedCnt[u]++
+			}
+			for reason, c := range localReasons {
+				unmappedReason[reason] += c
 			}
 			allLines = append(allLines, localLines...)
 			allCols = append(allCols, localCols...)
@@ -934,12 +960,21 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 	stats.ChunksWithMap = chunksWithMap
 	stats.ChunksWithoutMap = chunksNoMap
 	stats.DroppedUnnormalized = droppedUnnorm
-	for u := range unresolvedSet {
-		stats.UnresolvedURLs = append(stats.UnresolvedURLs, u)
+	stats.UnmappedByReason = unmappedReason
+	for u, c := range unresolvedCnt {
+		stats.TopUnmappedURLs = append(stats.TopUnmappedURLs, URLCount{URL: u, Count: c})
 	}
-	sort.Strings(stats.UnresolvedURLs)
-	if len(stats.UnresolvedURLs) > 10 {
-		stats.UnresolvedURLs = stats.UnresolvedURLs[:10]
+	sort.Slice(stats.TopUnmappedURLs, func(i, j int) bool {
+		if stats.TopUnmappedURLs[i].Count != stats.TopUnmappedURLs[j].Count {
+			return stats.TopUnmappedURLs[i].Count > stats.TopUnmappedURLs[j].Count
+		}
+		return stats.TopUnmappedURLs[i].URL < stats.TopUnmappedURLs[j].URL
+	})
+	if len(stats.TopUnmappedURLs) > 10 {
+		stats.TopUnmappedURLs = stats.TopUnmappedURLs[:10]
+	}
+	for _, uc := range stats.TopUnmappedURLs {
+		stats.UnresolvedURLs = append(stats.UnresolvedURLs, uc.URL)
 	}
 
 	// Cache filesystem existence checks when MonorepoRoot exists on disk.
@@ -999,6 +1034,12 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		}
 		fc.Lines[h.line].Merge(h.counts)
 		stats.LineHitsProjected++
+		for _, ec := range h.counts {
+			if ec.SSR > 0 {
+				stats.SSRLineHitsProjected++
+				break
+			}
+		}
 	}
 
 	// Project V8 FunctionCoverage directly onto fc.Functions.
@@ -1088,10 +1129,58 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 	return stats
 }
 
+func collectBuildDirs(opts ProjectOptions) []string {
+	var dirs []string
+	if opts.BuildDir != "" {
+		dirs = append(dirs, opts.BuildDir)
+	}
+	for _, d := range opts.BuildDirs {
+		if d != "" && d != opts.BuildDir {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
+func isBundlerHelperFunction(name string) bool {
+	switch name {
+	case "__name", "__defProp", "__export", "__toESM", "__toCommonJS",
+		"__commonJS", "__esm", "__copyProps", "__reExport", "__require",
+		"__webpack_require__", "__turbopack_require__":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyUnmappedURL(rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return "empty-url"
+	}
+	if strings.HasPrefix(s, "file://") || isAbsFilePath(s) {
+		return "local-no-sourcemap"
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" {
+		return "other-no-sourcemap"
+	}
+	ext := strings.ToLower(path.Ext(u.Path))
+	if ext == "" || ext == ".html" || ext == ".htm" {
+		return "inline-page-script"
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "localhost" && host != "127.0.0.1" && host != "::1" && !strings.HasSuffix(host, ".local") {
+		return "external-origin"
+	}
+	return "no-sourcemap"
+}
+
 func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptions) (*SourceMap, string, string) {
+	buildDirs := collectBuildDirs(opts)
 	scriptSrc := chunk.Source
-	if scriptSrc == "" {
-		scriptSrc = tryReadLocalScript(chunk.URL, opts.BuildDir, opts.StaticDirs)
+	if scriptSrc == "" && len(chunk.LineLengths) == 0 {
+		scriptSrc = tryReadLocalScript(chunk.URL, buildDirs, opts.StaticDirs)
 	}
 
 	mapURL := chunk.SourceMapURL
@@ -1100,7 +1189,7 @@ func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptio
 	}
 
 	// 1. Prefer local disk .map when present (gives exact filesystem mapDir for relative `sources`).
-	if data, mapPath := tryReadLocalSourceMap(chunk.URL, mapURL, opts.BuildDir, opts.StaticDirs); len(data) > 0 {
+	if data, mapPath := tryReadLocalSourceMap(chunk.URL, mapURL, buildDirs, opts.StaticDirs); len(data) > 0 {
 		if sm, err := Parse(data); err == nil {
 			return sm, scriptSrc, filepath.Dir(mapPath)
 		}
@@ -1109,7 +1198,7 @@ func resolveChunkSourceMapAndSource(chunk *merger.MergedChunk, opts ProjectOptio
 	// 2. Pre-fetched SourceMapRaw (e.g. NODE_V8_COVERAGE source-map-cache or HTTP-fetched .map).
 	if chunk.SourceMapRaw != "" {
 		if sm, err := Parse([]byte(chunk.SourceMapRaw)); err == nil {
-			return sm, scriptSrc, inferMapDir(chunk.URL, mapURL, opts.BuildDir, opts.StaticDirs)
+			return sm, scriptSrc, inferMapDir(chunk.URL, mapURL, buildDirs, opts.StaticDirs)
 		}
 	}
 
@@ -1163,8 +1252,8 @@ func normalizeWithFallback(rawSource, monorepoRoot, appRoot, mapDir string, work
 // inferMapDir derives the best-effort local filesystem directory of a chunk's SourceMap
 // so relative `sources` (like "../../src/main.ts") can still be resolved when SourceMapRaw
 // was fetched over HTTP or read from NODE_V8_COVERAGE source-map-cache.
-func inferMapDir(scriptURL, mapURL, buildDir string, staticDirs map[string]string) string {
-	candidates := localScriptCandidates(scriptURL, buildDir, staticDirs)
+func inferMapDir(scriptURL, mapURL string, buildDirs []string, staticDirs map[string]string) string {
+	candidates := localScriptCandidates(scriptURL, buildDirs, staticDirs)
 	for _, scriptPath := range candidates {
 		if mapURL != "" && !strings.HasPrefix(mapURL, "http://") && !strings.HasPrefix(mapURL, "https://") && !strings.HasPrefix(mapURL, "data:") {
 			mapPath := filepath.Join(filepath.Dir(scriptPath), filepath.FromSlash(mapURL))
@@ -1203,8 +1292,8 @@ func extractSourceMappingURL(src string) string {
 	return strings.TrimSpace(rest)
 }
 
-func tryReadLocalScript(scriptURL, buildDir string, staticDirs map[string]string) string {
-	candidates := localScriptCandidates(scriptURL, buildDir, staticDirs)
+func tryReadLocalScript(scriptURL string, buildDirs []string, staticDirs map[string]string) string {
+	candidates := localScriptCandidates(scriptURL, buildDirs, staticDirs)
 	for _, p := range candidates {
 		if data, err := os.ReadFile(p); err == nil {
 			return string(data)
@@ -1213,9 +1302,9 @@ func tryReadLocalScript(scriptURL, buildDir string, staticDirs map[string]string
 	return ""
 }
 
-func tryReadLocalSourceMap(scriptURL, mapURL, buildDir string, staticDirs map[string]string) ([]byte, string) {
+func tryReadLocalSourceMap(scriptURL, mapURL string, buildDirs []string, staticDirs map[string]string) ([]byte, string) {
 	var candidates []string
-	for _, scriptPath := range localScriptCandidates(scriptURL, buildDir, staticDirs) {
+	for _, scriptPath := range localScriptCandidates(scriptURL, buildDirs, staticDirs) {
 		if mapURL != "" && !strings.HasPrefix(mapURL, "http://") && !strings.HasPrefix(mapURL, "https://") && !strings.HasPrefix(mapURL, "data:") {
 			candidates = append(candidates, filepath.Join(filepath.Dir(scriptPath), filepath.FromSlash(mapURL)))
 		}
@@ -1229,7 +1318,7 @@ func tryReadLocalSourceMap(scriptURL, mapURL, buildDir string, staticDirs map[st
 	return nil, ""
 }
 
-func localScriptCandidates(scriptURL, buildDir string, staticDirs map[string]string) []string {
+func localScriptCandidates(scriptURL string, buildDirs []string, staticDirs map[string]string) []string {
 	var out []string
 	if strings.HasPrefix(scriptURL, "file://") {
 		if u, err := url.Parse(scriptURL); err == nil {
@@ -1244,10 +1333,12 @@ func localScriptCandidates(scriptURL, buildDir string, staticDirs map[string]str
 	}
 
 	if u, err := url.Parse(scriptURL); err == nil && u.Path != "" {
-		if buildDir != "" {
-			if idx := strings.Index(u.Path, "/_next/"); idx >= 0 {
-				rel := strings.TrimPrefix(u.Path[idx:], "/_next/")
-				out = append(out, filepath.Join(buildDir, filepath.FromSlash(rel)))
+		for _, buildDir := range buildDirs {
+			if buildDir != "" {
+				if idx := strings.Index(u.Path, "/_next/"); idx >= 0 {
+					rel := strings.TrimPrefix(u.Path[idx:], "/_next/")
+					out = append(out, filepath.Join(buildDir, filepath.FromSlash(rel)))
+				}
 			}
 		}
 		for urlPrefix, diskDir := range staticDirs {

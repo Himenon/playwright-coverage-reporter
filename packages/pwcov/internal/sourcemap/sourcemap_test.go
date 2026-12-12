@@ -518,3 +518,61 @@ func TestSingleLineTernaryUncoveredArmNotContaminatedByTrailingSpace(t *testing.
 		t.Fatalf("expected executed Arm 1 ('no') to have CSR=1, got %+v", fc.Branches[1])
 	}
 }
+
+func TestNodeV8CoverageTsxLineLengthsPreservesFunctionHits(t *testing.T) {
+	// Reproduces v0.2.2 Finding #1:
+	// NODE_V8_COVERAGE + tsx sets URL to the original `.ts` file on disk and provides
+	// transpiled JS `LineLengths` + `SourceMapRaw` (with `Source == ""`).
+	// Must use `LineLengths` (NOT disk `.ts` file) so `fn.StartOffset` maps to the
+	// right line and `handle` gets SSR=1 (while `unused` stays 0 and `__name` is ignored).
+	tmp := t.TempDir()
+	origTS := "export type Mode =\n  | 'a'\n  | 'b';\n\nexport function handle(mode: Mode): string {\n  if (mode === 'a') {\n    return 'alpha';\n  }\n  return 'beta';\n}\n\nexport function unused(): string {\n  return 'never';\n}\n"
+	tsPath := filepath.Join(tmp, "src", "handler.ts")
+	if err := os.MkdirAll(filepath.Dir(tsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tsPath, []byte(origTS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fileURL := "file://" + filepath.ToSlash(tsPath)
+	rawMap := `{"version":3,"sources":["` + fileURL + `"],"mappings":"kHAIO,SAAS,OAAO,KAAoB,CACzC,GAAI,OAAS,IAAK,CAChB,MAAO,OACT,CACA,MAAO,MACT,CALgB,wBAOT,SAAS,QAAiB,CAC/B,MAAO,OACT,CAFgB"}`
+
+	ir := model.NewCoverageIR(tmp)
+	ir.Files["src/handler.ts"] = astgrid.ScanSource("src/handler.ts", "root", []byte(origTS))
+
+	cm := merger.NewChunkMerger()
+	cm.AddScript("[Server (SSR/ISR)]", model.EnvSSR, merger.V8ScriptCoverage{
+		URL:          fileURL,
+		SourceMapRaw: rawMap,
+		LineLengths:  []int{280, 0, 678},
+		Functions: []merger.V8Function{
+			{FunctionName: "", Ranges: []merger.V8Range{{StartOffset: 0, EndOffset: 960, Count: 1}}},
+			{FunctionName: "__name", Ranges: []merger.V8Range{{StartOffset: 47, EndOffset: 113, Count: 2}}},
+			{FunctionName: "handle", Ranges: []merger.V8Range{{StartOffset: 114, EndOffset: 178, Count: 1}, {StartOffset: 165, EndOffset: 177, Count: 0}}},
+			{FunctionName: "unused", Ranges: []merger.V8Range{{StartOffset: 202, EndOffset: 234, Count: 0}}},
+		},
+	})
+
+	stats := ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{
+		MonorepoRoot: tmp,
+		HasInclude:   true,
+	})
+	if stats.SSRLineHitsProjected == 0 {
+		t.Fatalf("expected SSRLineHitsProjected > 0, got stats=%+v", stats)
+	}
+	fc := ir.Files["src/handler.ts"]
+	counts := make(map[string]uint64)
+	for _, fn := range fc.Functions {
+		counts[fn.Name] = fn.Counts["[Server (SSR/ISR)]"].SSR
+	}
+	if counts["handle"] != 1 {
+		t.Fatalf("expected handle SSR=1, got %d (%+v)", counts["handle"], fc.Functions)
+	}
+	if counts["unused"] != 0 {
+		t.Fatalf("expected unused SSR=0, got %d (%+v)", counts["unused"], fc.Functions)
+	}
+	if _, hasHelper := counts["__name"]; hasHelper {
+		t.Fatalf("expected bundler helper __name to be filtered out, got %+v", fc.Functions)
+	}
+}

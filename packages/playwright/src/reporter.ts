@@ -2,7 +2,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FullConfig, FullResult, Reporter } from '@playwright/test/reporter';
-import { buildFinalizeArgs, invokePwcov, resolveBinaryPath } from './binary.js';
+import {
+  buildFinalizeArgs,
+  invokePwcov,
+  normalizeServerOptions,
+  resolveBinaryPath,
+} from './binary.js';
 import type { CoverageReporterOptions } from './types.js';
 
 /**
@@ -13,9 +18,10 @@ export class CoverageReporter implements Reporter {
   private readonly options: CoverageReporterOptions;
   private shard: { current: number; total: number } | null = null;
   private csrStreamPath = '';
-  private ssrStreamPath = '';
-  private skipPidFilePath = '';
-  private cdpCollector: ChildProcess | null = null;
+  private ssrStreamPaths: string[] = [];
+  private skipPidFilePaths: string[] = [];
+  private cdpCollectors: ChildProcess[] = [];
+  private executedTests = 0;
 
   constructor(options: CoverageReporterOptions = {}) {
     this.options = options;
@@ -23,50 +29,74 @@ export class CoverageReporter implements Reporter {
 
   onBegin(config: FullConfig): void {
     this.shard = config.shard ?? null;
+    this.executedTests = 0;
+    this.ssrStreamPaths = [];
+    this.skipPidFilePaths = [];
+    this.cdpCollectors = [];
+
     const tempDir = resolve(process.cwd(), this.options.tempDir ?? '.pwcov');
     mkdirSync(tempDir, { recursive: true });
 
     const shardTag = this.shard ? `shard-${this.shard.current}-of-${this.shard.total}` : 'local';
-    this.csrStreamPath = join(tempDir, `csr-${shardTag}.jsonl`);
+    // Use concatenated gzip (.jsonl.gz) so large multi-hundred-test shards stay compact on disk.
+    this.csrStreamPath = join(tempDir, `csr-${shardTag}.jsonl.gz`);
     rmSync(this.csrStreamPath, { force: true });
     rmSync(join(tempDir, '.source-markers'), { recursive: true, force: true });
     rmSync(join(tempDir, '.map-markers'), { recursive: true, force: true });
     process.env.PWCOV_CSR_STREAM = this.csrStreamPath;
 
-    // If server.cdp is configured, spawn `pwcov collect-cdp` in the background so it
-    // calls Profiler.startPreciseCoverage at test start and holds the session until onEnd.
-    if (this.options.server?.cdp?.port) {
-      this.ssrStreamPath = join(tempDir, `ssr-cdp-${shardTag}.jsonl`);
-      this.skipPidFilePath = join(tempDir, `ssr-cdp-${shardTag}.pid`);
-      rmSync(this.ssrStreamPath, { force: true });
-      rmSync(this.skipPidFilePath, { force: true });
+    // If server.cdp is configured on one or more servers, spawn `pwcov collect-cdp` in the
+    // background so it calls Profiler.startPreciseCoverage at test start and holds until onEnd.
+    const servers = normalizeServerOptions(this.options.server);
+    const binary = resolveBinaryPath(this.options.binaryPath);
+    servers.forEach((srv, idx) => {
+      if (!srv.cdp?.port) {
+        return;
+      }
+      const suffix = servers.length > 1 ? `-${idx}` : '';
+      const ssrStreamPath = join(tempDir, `ssr-cdp-${shardTag}${suffix}.jsonl`);
+      const skipPidFilePath = join(tempDir, `ssr-cdp-${shardTag}${suffix}.pid`);
+      rmSync(ssrStreamPath, { force: true });
+      rmSync(skipPidFilePath, { force: true });
+      this.ssrStreamPaths.push(ssrStreamPath);
+      this.skipPidFilePaths.push(skipPidFilePath);
 
-      const binary = resolveBinaryPath(this.options.binaryPath);
       const collectArgs = [
         'collect-cdp',
         '--cdp-host',
-        this.options.server.cdp.host ?? '127.0.0.1',
+        srv.cdp.host ?? '127.0.0.1',
         '--cdp-port',
-        String(this.options.server.cdp.port),
+        String(srv.cdp.port),
         '--out',
-        this.ssrStreamPath,
+        ssrStreamPath,
         '--pid-file',
-        this.skipPidFilePath,
+        skipPidFilePath,
       ];
-      if (this.options.server.projectLabel) {
-        collectArgs.push('--ssr-project', this.options.server.projectLabel);
+      if (srv.projectLabel) {
+        collectArgs.push('--ssr-project', srv.projectLabel);
       }
 
-      this.cdpCollector = spawn(binary, collectArgs, {
-        stdio: ['pipe', 'ignore', 'inherit'],
-      });
-    }
+      this.cdpCollectors.push(
+        spawn(binary, collectArgs, {
+          stdio: ['pipe', 'ignore', 'inherit'],
+        }),
+      );
+    });
+  }
+
+  onTestBegin(): void {
+    this.executedTests++;
   }
 
   async onEnd(_result: FullResult): Promise<void> {
-    if (this.cdpCollector) {
-      await stopCdpCollector(this.cdpCollector);
-      this.cdpCollector = null;
+    if (this.cdpCollectors.length > 0) {
+      await Promise.all(this.cdpCollectors.map((proc) => stopCdpCollector(proc)));
+      this.cdpCollectors = [];
+    }
+
+    // Skip finalization when zero tests were actually executed (e.g. `playwright test --list`).
+    if (this.executedTests === 0) {
+      return;
     }
 
     const tempDir = resolve(process.cwd(), this.options.tempDir ?? '.pwcov');
@@ -79,8 +109,8 @@ export class CoverageReporter implements Reporter {
     const args = buildFinalizeArgs({
       options: this.options,
       csrStreamPath: this.csrStreamPath,
-      ssrStreamPath: this.ssrStreamPath || undefined,
-      skipPidFilePath: this.skipPidFilePath || undefined,
+      ssrStreamPaths: this.ssrStreamPaths.length > 0 ? this.ssrStreamPaths : undefined,
+      skipPidFilePaths: this.skipPidFilePaths.length > 0 ? this.skipPidFilePaths : undefined,
       shard: this.shard,
       shardOutPath,
     });

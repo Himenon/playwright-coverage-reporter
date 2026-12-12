@@ -2,6 +2,7 @@ package v8ingest
 
 import (
 	"bufio"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,8 +40,9 @@ type NodeV8CoverageFile struct {
 
 var reNodeV8Filename = regexp.MustCompile(`^coverage-(\d+)-\d+-\d+\.json$`)
 
-// IngestStreamFile reads a JSONL file written by @himenon/playwright-coverage-reporter
-// and feeds scripts into cm without any fixed line-length cap.
+// IngestStreamFile reads a JSONL (or multi-member gzipped JSONL) file written by
+// @himenon/playwright-coverage-reporter or `pwcov collect-cdp` and feeds scripts into cm
+// without any fixed line-length cap.
 func IngestStreamFile(path string, cm *merger.ChunkMerger) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -48,7 +50,19 @@ func IngestStreamFile(path string, cm *merger.ChunkMerger) (int, error) {
 	}
 	defer f.Close()
 
-	reader := bufio.NewReaderSize(f, 256*1024)
+	buf := bufio.NewReaderSize(f, 256*1024)
+	var src io.Reader = buf
+	// Transparently detect gzip magic bytes (0x1f 0x8b) so both .jsonl and concatenated .jsonl.gz work.
+	if magic, peekErr := buf.Peek(2); peekErr == nil && len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		gz, gzErr := gzip.NewReader(buf)
+		if gzErr != nil {
+			return 0, gzErr
+		}
+		defer gz.Close()
+		src = gz
+	}
+
+	reader := bufio.NewReaderSize(src, 256*1024)
 	count := 0
 	for {
 		rawLine, readErr := reader.ReadBytes('\n')

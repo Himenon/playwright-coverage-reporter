@@ -144,11 +144,16 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm --filter @himenon/sample-app exec playwright install --with-deps chromium
 
-      - name: Run single-run, 2-shard, and E2E regression tests with @himenon/playwright-coverage-reporter
+      - name: Run single-run, 2-shard, tsx-api, and E2E regression tests with @himenon/playwright-coverage-reporter
         env:
           PWCOV_BIN: ${{ github.workspace }}/bin/pwcov
         run: |
           pnpm --filter @himenon/playwright-coverage-reporter run test:e2e
+          pnpm --filter @himenon/tsx-api-app exec playwright test --list
+          pnpm --filter @himenon/tsx-api-app run test:e2e
+          grep -q '^FNDA:1,handleMode$' examples/tsx-api-app/coverage/lcov.info
+          grep -q '^FNDA:0,unusedHelper$' examples/tsx-api-app/coverage/lcov.info
+          ! grep -q '^DA:3,' examples/tsx-api-app/coverage/lcov.info
           pnpm --filter @himenon/sample-app run test:e2e
           pnpm --filter @himenon/sample-app run test:e2e:shard1
           pnpm --filter @himenon/sample-app run test:e2e:shard2

@@ -85,9 +85,47 @@ export const test = base.extend<{ authedPage: Page }>({
 
 - **Default Excludes**: `*.test.*`, `*.spec.*`, `*.stories.*` (plus `node_modules`, `.next`, `.git`, `.pwcov`, `playwright-report`, `test-results`, and package-root `dist`/`build`/`coverage`) are excluded by default even when custom `exclude` patterns are set. Pass `useDefaultExcludes: false` to disable default test/story exclusions.
 - **External SourceMaps (non-Next.js / Vite / Static Servers)**: External `.map` files referenced via `//# sourceMappingURL=...` are fetched automatically during CSR collection (deduplicated once per chunk), or can be mapped to local disk via `staticDirs: { '/assets/': 'dist/assets' }`.
-- **Empty Coverage Diagnostics**: `pwcov finalize` prints a diagnostic summary (`scripts`, `chunks`, `hits`) to stderr and warns if zero hits were recorded. Set `failOnEmpty: true` to fail CI on empty coverage.
+- **Empty Coverage Diagnostics**: `pwcov finalize` and `pwcov merge` print diagnostic summaries (`scripts`, `chunks`, `hits`, `files=X (hit=Y)`, and overall percentages on `merge`) to stderr, warn if zero hits or zero `v8CoverageDir` server hits were recorded, and show unmapped reason breakdowns + top URLs with `verbose: true`. Set `failOnEmpty: true` to fail CI on empty coverage.
 
-> **Note on `NODE_V8_COVERAGE` (Server-side coverage):** Node.js flushes `NODE_V8_COVERAGE` JSON files on graceful process exit (`SIGTERM`), not `SIGKILL`. If you manage your server outside Playwright's `webServer`, send `SIGTERM` and wait for the server process to exit in Playwright's `globalTeardown` (which runs before the reporter's `onEnd`).
+### Stopping Server Processes Cleanly for `NODE_V8_COVERAGE`
+
+Node.js only flushes `NODE_V8_COVERAGE` JSON files when a process exits cleanly (`process.exit()` or natural end). Common pitfalls:
+
+- **`SIGKILL` (`kill -9`)** never flushes `NODE_V8_COVERAGE`.
+- **Unhandled `SIGTERM`** in a Node.js process with no signal listener terminates without flushing `NODE_V8_COVERAGE`.
+- **`nodemon` sends `SIGUSR2`**, and wrappers like **`tsx` / `pnpm`** forward signals: if a second signal arrives while V8 is flushing several MB of coverage JSON, the write can be aborted mid-way.
+
+Preload the built-in graceful-exit helper on your server process (see [`examples/tsx-api-app`](./examples/tsx-api-app)):
+
+```bash
+NODE_V8_COVERAGE=.pwcov/v8-server \
+  node --require @himenon/playwright-coverage-reporter/register server.js
+
+# With tsx / pnpm / nodemon:
+NODE_V8_COVERAGE=.pwcov/v8-server \
+  NODE_OPTIONS="--require @himenon/playwright-coverage-reporter/register" \
+  tsx src/server.ts
+```
+
+The register preload listens on `SIGTERM`, `SIGINT`, `SIGHUP`, and `SIGUSR2`, defers to any application-owned signal handlers, calls `process.exit(0)` once, and ignores duplicate signals while V8 finishes flushing. If you manage your server outside Playwright's `webServer`, send `SIGTERM` and wait for the process to exit inside Playwright's `globalTeardown` (which runs before the reporter's `onEnd`).
+
+### Multiple Server Processes (e.g. Next.js + `tsx` API Server)
+
+You can collect coverage from multiple Node.js servers in two ways:
+
+1. **Shared `NODE_V8_COVERAGE` directory**: point all server processes to the same `NODE_V8_COVERAGE` directory — `pwcov finalize` ingests every `coverage-<pid>-*.json` file automatically.
+2. **`server` array (per-server breakdown in reports)**: pass an array to `server` with distinct `projectLabel` / `v8CoverageDir` / `buildDir`:
+
+```ts
+withCoverageReporter({
+  rootDir: '../..',
+  include: ['apps/**/src/**/*.{ts,tsx}'],
+  server: [
+    { v8CoverageDir: '.pwcov/v8-web', buildDir: 'apps/web/.next', projectLabel: '[Server: Web]' },
+    { v8CoverageDir: '.pwcov/v8-api', projectLabel: '[Server: API]' },
+  ],
+});
+```
 
 ### 3. Merge Shards in CI (Playwright Sharding)
 
