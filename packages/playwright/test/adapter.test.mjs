@@ -257,6 +257,109 @@ await test('v0.3.0 #2: register.cjs logs load, signal listener count, deferred a
   assert.match(debugDeferred.stderr, /\[pwcov:register\].*exit.*code=7/);
 });
 
+await test('register.cjs calls process.exit(0) immediately even when other signal listeners exist if PWCOV_REGISTER_FORCE_EXIT=1', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pwcov-force-exit-'));
+  const v8Dir = path.join(tmpDir, 'v8');
+  const preHookPath = path.join(tmpDir, 'pre-hook.cjs');
+  fs.mkdirSync(v8Dir, { recursive: true });
+  // Simulate an earlier preload (such as tsx --inspect) registering a SIGTERM listener BEFORE register.cjs
+  fs.writeFileSync(preHookPath, 'process.on("SIGTERM", () => { process.exit(9); });\n', 'utf8');
+
+  try {
+    // A: Post-registered listener that would otherwise exit(7) or hang; force-exit must exit(0) and flush NODE_V8_COVERAGE
+    const forced = await runRegisterChild(
+      'process.on("SIGTERM", () => { process.exit(7); }); process.stdout.write("READY\\n"); setInterval(() => {}, 1000);',
+      {
+        NODE_V8_COVERAGE: v8Dir,
+        PWCOV_REGISTER_FORCE_EXIT: '1',
+        PWCOV_REGISTER_DEBUG: '1',
+      },
+    );
+    assert.equal(
+      forced.code,
+      0,
+      `expected exit code 0 with PWCOV_REGISTER_FORCE_EXIT=1, got ${forced.code}`,
+    );
+    assert.match(forced.stderr, /\[pwcov:register\].*SIGTERM.*listeners=2.*action=exit\(0\)/);
+    assert.doesNotMatch(forced.stderr, /action=deferred/);
+    assert.match(forced.stderr, /\[pwcov:register\].*exit.*code=0/);
+    const covFiles = fs
+      .readdirSync(v8Dir)
+      .filter((f) => f.startsWith('coverage-') && f.endsWith('.json'));
+    assert.ok(
+      covFiles.length > 0,
+      'expected NODE_V8_COVERAGE JSON file to be flushed on forced exit(0)',
+    );
+
+    // B: Pre-registered listener loaded BEFORE register.cjs via --require; prependListener must still win and exit(0)
+    const preForced = await new Promise((resolveDone, rejectDone) => {
+      const child = spawn(
+        process.execPath,
+        [
+          '--require',
+          preHookPath,
+          '--require',
+          registerPath,
+          '-e',
+          'process.stdout.write("READY\\n"); setInterval(() => {}, 1000);',
+        ],
+        {
+          env: {
+            ...process.env,
+            PWCOV_REGISTER_FORCE_EXIT: '1',
+            PWCOV_REGISTER_DEBUG: '1',
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk;
+        if (stdout.includes('READY')) {
+          child.kill('SIGTERM');
+        }
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      child.once('error', rejectDone);
+      child.once('close', (code) => {
+        resolveDone({ code, stderr });
+      });
+    });
+    assert.equal(
+      preForced.code,
+      0,
+      `expected exit code 0 even when another preload attached SIGTERM first, got ${preForced.code}`,
+    );
+    assert.match(preForced.stderr, /\[pwcov:register\].*SIGTERM.*listeners=2.*action=exit\(0\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const readmeEn = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+  const readmeJa = fs.readFileSync(path.join(repoRoot, 'README.ja.md'), 'utf8');
+  const spec = fs.readFileSync(path.join(repoRoot, 'SPEC.md'), 'utf8');
+  assert.match(
+    readmeEn,
+    /PWCOV_REGISTER_FORCE_EXIT/,
+    'README.md should document PWCOV_REGISTER_FORCE_EXIT',
+  );
+  assert.match(
+    readmeJa,
+    /PWCOV_REGISTER_FORCE_EXIT/,
+    'README.ja.md should document PWCOV_REGISTER_FORCE_EXIT',
+  );
+  assert.match(
+    spec,
+    /PWCOV_REGISTER_FORCE_EXIT/,
+    'SPEC.md should document PWCOV_REGISTER_FORCE_EXIT',
+  );
+});
+
 function createMockPage({ pageUrl, scripts, onSend }) {
   const listeners = new Map();
   const cdp = {
