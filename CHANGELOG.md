@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.2.0...@himenon/playwright-coverage-reporter-v0.2.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* address all v0.2.0 findings (race-free context coverage, V8 function projection, span overlap, default excludes, external maps, diagnostics, shard thresholds) ([e31378d](https://github.com/Himenon/playwright-coverage-reporter/commit/e31378d042ca5dd3d4c88c722ef5dc3ce2c99c2a))
+
 ## [0.2.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.1.0...@himenon/playwright-coverage-reporter-v0.2.0) (2026-12-11)
 
 
