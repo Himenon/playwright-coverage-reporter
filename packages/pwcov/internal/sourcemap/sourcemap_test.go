@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/astgrid"
@@ -575,4 +576,154 @@ func TestNodeV8CoverageTsxLineLengthsPreservesFunctionHits(t *testing.T) {
 	if _, hasHelper := counts["__name"]; hasHelper {
 		t.Fatalf("expected bundler helper __name to be filtered out, got %+v", fc.Functions)
 	}
+	// v0.3.0 Feedback #1: uncalled function declaration line (line 12: `export function unused(): string {`)
+	// must NOT be marked covered (SSR=1) due to esbuild `__name(unused, "unused")` / outer module scope;
+	// its line execution count must match the function's execution count (0).
+	if got := fc.Lines[12]["[Server (SSR/ISR)]"].SSR; got != 0 {
+		t.Fatalf("expected uncalled function declaration line 12 to have SSR=0 (DA:12,0), got SSR=%d", got)
+	}
+	if got := fc.Lines[13]["[Server (SSR/ISR)]"].SSR; got != 0 {
+		t.Fatalf("expected uncalled function body line 13 to have SSR=0 (DA:13,0), got SSR=%d", got)
+	}
+	if got := fc.Lines[5]["[Server (SSR/ISR)]"].SSR; got != 1 {
+		t.Fatalf("expected called function declaration line 5 (`handle`) to have SSR=1 (DA:5,1), got SSR=%d", got)
+	}
+}
+
+func TestUncalledSingleLineFuncAndInlineCallbackLineCounts(t *testing.T) {
+	// v0.3.0 Feedback #1:
+	// - Single-line `export function unused(): string { return 'unused'; }` (line 1) called 0 times -> DA:1,0
+	// - Called `export function used(): string { return 'used'; }` (line 2) called 3 times -> DA:2,3
+	// - Outer call with uncalled inline callback `registerRoute('/x', () => {` (line 3..5) where
+	//   `registerRoute` executed once -> outer call line 3 remains covered (1), inner body line 4 stays 0.
+	origTS := "export function unused(): string { return 'unused'; }\nexport function used(): string { return 'used'; }\nregisterRoute('/x', () => {\n  return 'never';\n});\n"
+	compiledJS := "export function unused() { return 'unused'; }\nexport function used() { return 'used'; }\nregisterRoute('/x', () => {\n  return 'never';\n});\n"
+	oi := NewOffsetIndex(compiledJS)
+
+	// Map `export ` (col 0) and `function ...` (col 7) and body onto their original lines.
+	sm := &SourceMap{
+		Sources: []string{"webpack://_N_E/./src/funcs.ts"},
+		Lines: [][]Mapping{
+			{
+				{GenCol: 0, SrcIdx: 0, OrigLine: 1, OrigCol: 0},
+				{GenCol: 7, SrcIdx: 0, OrigLine: 1, OrigCol: 7},
+				{GenCol: 27, SrcIdx: 0, OrigLine: 1, OrigCol: 35},
+			},
+			{
+				{GenCol: 0, SrcIdx: 0, OrigLine: 2, OrigCol: 0},
+				{GenCol: 7, SrcIdx: 0, OrigLine: 2, OrigCol: 7},
+				{GenCol: 25, SrcIdx: 0, OrigLine: 2, OrigCol: 33},
+			},
+			{
+				{GenCol: 0, SrcIdx: 0, OrigLine: 3, OrigCol: 0},
+				{GenCol: 20, SrcIdx: 0, OrigLine: 3, OrigCol: 20},
+			},
+			{
+				{GenCol: 2, SrcIdx: 0, OrigLine: 4, OrigCol: 2},
+			},
+			{
+				{GenCol: 0, SrcIdx: 0, OrigLine: 5, OrigCol: 0},
+			},
+		},
+	}
+	rawMap := encodeTestSourceMap(sm)
+
+	ir := model.NewCoverageIR("/repo")
+	ir.Files["src/funcs.ts"] = astgrid.ScanSource("src/funcs.ts", "root", []byte(origTS))
+
+	cm := merger.NewChunkMerger()
+	cm.AddScript("[Server]", model.EnvSSR, merger.V8ScriptCoverage{
+		URL:          "file:///repo/src/funcs.ts",
+		Source:       compiledJS,
+		SourceMapRaw: rawMap,
+		Functions: []merger.V8Function{
+			{FunctionName: "", Ranges: []merger.V8Range{{StartOffset: 0, EndOffset: len(compiledJS), Count: 1}}},
+			{FunctionName: "unused", Ranges: []merger.V8Range{{StartOffset: oi.OffsetFor(1, 7), EndOffset: oi.OffsetFor(1, 45), Count: 0}}},
+			{FunctionName: "used", Ranges: []merger.V8Range{{StartOffset: oi.OffsetFor(2, 7), EndOffset: oi.OffsetFor(2, 41), Count: 3}}},
+			{FunctionName: "", Ranges: []merger.V8Range{{StartOffset: oi.OffsetFor(3, 20), EndOffset: oi.OffsetFor(5, 1), Count: 0}}},
+		},
+	})
+
+	ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{MonorepoRoot: "/repo", HasInclude: true})
+
+	fc := ir.Files["src/funcs.ts"]
+	if got := fc.Lines[1]["[Server]"].SSR; got != 0 {
+		t.Fatalf("expected single-line uncalled `export function unused()` line 1 to have SSR=0, got %d", got)
+	}
+	if got := fc.Lines[2]["[Server]"].SSR; got != 3 {
+		t.Fatalf("expected called `export function used()` line 2 to have SSR=3, got %d", got)
+	}
+	if got := fc.Lines[3]["[Server]"].SSR; got != 1 {
+		t.Fatalf("expected executed outer call `registerRoute('/x', () => {` line 3 to have SSR=1, got %d", got)
+	}
+	if got := fc.Lines[4]["[Server]"].SSR; got != 0 {
+		t.Fatalf("expected uncalled callback body line 4 to have SSR=0, got %d", got)
+	}
+}
+
+func TestOwnPluginRegisterCjsExcludedFromUnmappedStats(t *testing.T) {
+	// v0.3.0 Feedback #3: plugin's own preload `register.cjs` (even when loaded from source/workspace
+	// outside `node_modules/`) must NOT be counted in ChunksWithoutMap / TopUnmappedURLs.
+	ir := model.NewCoverageIR("/repo")
+	cm := merger.NewChunkMerger()
+	for _, pluginURL := range []string{
+		"file:///Users/dev/browser-e2e-coverage-reporter/packages/playwright/bin/register.cjs",
+		"file:///opt/playwright-coverage-reporter/bin/register.cjs",
+		"file:///repo/.pnpm/@himenon+playwright-coverage-reporter@0.3.0/packages/playwright/bin/register.cjs",
+	} {
+		cm.AddScript("[Server]", model.EnvSSR, merger.V8ScriptCoverage{
+			URL: pluginURL,
+			Functions: []merger.V8Function{
+				{FunctionName: "", Ranges: []merger.V8Range{{StartOffset: 0, EndOffset: 50, Count: 1}}},
+			},
+		})
+	}
+
+	stats := ProjectChunks(cm.Finalize(), ir, nil, ProjectOptions{MonorepoRoot: "/repo", HasInclude: true})
+	if stats.ChunksWithoutMap != 0 || len(stats.TopUnmappedURLs) != 0 {
+		t.Fatalf("expected plugin register.cjs to be ignored (ChunksWithoutMap=0), got stats=%+v", stats)
+	}
+}
+
+func encodeVLQInt(v int) string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	u := v << 1
+	if v < 0 {
+		u = ((-v) << 1) | 1
+	}
+	var out []byte
+	for {
+		digit := u & 31
+		u >>= 5
+		if u > 0 {
+			digit |= 32
+		}
+		out = append(out, alphabet[digit])
+		if u == 0 {
+			break
+		}
+	}
+	return string(out)
+}
+
+func encodeTestSourceMap(sm *SourceMap) string {
+	prevSrc, prevLine, prevCol := 0, 0, 0
+	lineStrs := make([]string, len(sm.Lines))
+	for li, segs := range sm.Lines {
+		prevGenCol := 0
+		segStrs := make([]string, 0, len(segs))
+		for _, m := range segs {
+			seg := encodeVLQInt(m.GenCol-prevGenCol) +
+				encodeVLQInt(m.SrcIdx-prevSrc) +
+				encodeVLQInt((m.OrigLine-1)-prevLine) +
+				encodeVLQInt(m.OrigCol-prevCol)
+			prevGenCol = m.GenCol
+			prevSrc = m.SrcIdx
+			prevLine = m.OrigLine - 1
+			prevCol = m.OrigCol
+			segStrs = append(segStrs, seg)
+		}
+		lineStrs[li] = strings.Join(segStrs, ",")
+	}
+	return `{"version":3,"sources":["` + strings.Join(sm.Sources, `","`) + `"],"mappings":"` + strings.Join(lineStrs, ";") + `"}`
 }

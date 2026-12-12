@@ -93,3 +93,44 @@ func TestIngestStreamFileMultiMemberGzip(t *testing.T) {
 		t.Fatalf("expected 2 merged chunks, got %d", len(cm.Finalize()))
 	}
 }
+
+func TestIngestNodeV8DirExcludesOwnPluginRegisterCjs(t *testing.T) {
+	// v0.3.0 Feedback #3: plugin's own `register.cjs` / `pwcov.mjs` / package files must be
+	// excluded from ingestion even when loaded outside `node_modules/` (e.g. workspace/source build).
+	dir := t.TempDir()
+	payload := `{
+  "result": [
+    {
+      "scriptId": "1",
+      "url": "file:///Users/dev/browser-e2e-coverage-reporter/packages/playwright/bin/register.cjs",
+      "functions": [{ "functionName": "", "ranges": [{ "startOffset": 0, "endOffset": 100, "count": 1 }] }]
+    },
+    {
+      "scriptId": "2",
+      "url": "file:///opt/playwright-coverage-reporter/bin/register.cjs",
+      "functions": [{ "functionName": "", "ranges": [{ "startOffset": 0, "endOffset": 100, "count": 1 }] }]
+    },
+    {
+      "scriptId": "3",
+      "url": "file:///repo/apps/api/src/server.ts",
+      "functions": [{ "functionName": "main", "ranges": [{ "startOffset": 0, "endOffset": 40, "count": 1 }] }]
+    }
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(dir, "coverage-999-1000-0.json"), []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cm := merger.NewChunkMerger()
+	ingested, _, err := IngestNodeV8Dir(dir, "[Server]", nil, cm)
+	if err != nil {
+		t.Fatalf("IngestNodeV8Dir failed: %v", err)
+	}
+	if ingested != 1 {
+		t.Fatalf("expected only 1 user script ingested (excluding register.cjs), got %d", ingested)
+	}
+	chunks := cm.Finalize()
+	if len(chunks) != 1 || chunks[0].URL != "file:///repo/apps/api/src/server.ts" {
+		t.Fatalf("expected only user server.ts chunk, got %+v", chunks)
+	}
+}

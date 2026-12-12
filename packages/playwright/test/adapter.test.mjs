@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import {
   buildFinalizeArgs,
   CoverageReporter,
@@ -10,6 +17,11 @@ import {
   stopCoverage,
   withCoverageReporter,
 } from '../dist/index.js';
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const pkgRoot = path.resolve(currentDir, '..');
+const repoRoot = path.resolve(pkgRoot, '../..');
+const registerPath = path.join(pkgRoot, 'bin', 'register.cjs');
 
 await test('withCoverageReporter returns @himenon Playwright reporter tuple', () => {
   const opts = {
@@ -185,4 +197,310 @@ await test('CoverageReporter skips finalize when zero tests were executed (e.g. 
   reporter.onBegin({ shard: null });
   // No onTestBegin calls -> onEnd must return without invoking pwcov
   await reporter.onEnd({ status: 'passed' });
+});
+
+function runRegisterChild(scriptBody, extraEnv = {}) {
+  return new Promise((resolveDone, rejectDone) => {
+    const child = spawn(process.execPath, ['--require', registerPath, '-e', scriptBody], {
+      env: { ...process.env, ...extraEnv },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      if (stdout.includes('READY')) {
+        child.kill('SIGTERM');
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.once('error', rejectDone);
+    child.once('close', (code, signal) => {
+      resolveDone({ code, signal, stdout, stderr });
+    });
+  });
+}
+
+await test('v0.3.0 #2: register.cjs logs load, signal listener count, deferred action, and exit code when PWCOV_REGISTER_DEBUG=1', async () => {
+  // 1. Silent by default when PWCOV_REGISTER_DEBUG is unset
+  const silentEnv = { ...process.env };
+  delete silentEnv.PWCOV_REGISTER_DEBUG;
+  const silentRes = await runRegisterChild(
+    'process.stdout.write("READY\\n"); setInterval(() => {}, 1000);',
+    { PWCOV_REGISTER_DEBUG: '' },
+  );
+  assert.equal(silentRes.code, 0);
+  assert.equal(silentRes.stderr, '');
+
+  // 2. Logs load, SIGTERM with listeners=1 -> exit(0), and exit code=0 when PWCOV_REGISTER_DEBUG=1
+  const debugDirect = await runRegisterChild(
+    'process.stdout.write("READY\\n"); setInterval(() => {}, 1000);',
+    { PWCOV_REGISTER_DEBUG: '1' },
+  );
+  assert.equal(debugDirect.code, 0);
+  assert.match(debugDirect.stderr, /\[pwcov:register\].*loaded.*pid=\d+/);
+  assert.match(debugDirect.stderr, /\[pwcov:register\].*SIGTERM.*listeners=1/);
+  assert.match(debugDirect.stderr, /\[pwcov:register\].*exit.*code=0/);
+
+  // 3. Logs deferred notice when another SIGTERM listener is registered (listeners=2) and does not call process.exit(0) itself
+  const debugDeferred = await runRegisterChild(
+    'process.on("SIGTERM", () => { setTimeout(() => process.exit(7), 20); }); process.stdout.write("READY\\n"); setInterval(() => {}, 1000);',
+    { PWCOV_REGISTER_DEBUG: '1' },
+  );
+  assert.equal(debugDeferred.code, 7);
+  assert.match(debugDeferred.stderr, /\[pwcov:register\].*SIGTERM.*listeners=2/);
+  assert.match(debugDeferred.stderr, /defer|not called/i);
+  assert.match(debugDeferred.stderr, /\[pwcov:register\].*exit.*code=7/);
+});
+
+function createMockPage({ pageUrl, scripts, onSend }) {
+  const listeners = new Map();
+  const cdp = {
+    on(event, cb) {
+      listeners.set(event, cb);
+    },
+    async send(method, params) {
+      if (onSend) {
+        onSend(method, params);
+      }
+      if (method === 'Profiler.takePreciseCoverage') {
+        return { result: scripts };
+      }
+      if (method === 'Debugger.getScriptSource') {
+        return { scriptSource: '' };
+      }
+      return {};
+    },
+    async detach() {},
+  };
+  const context = {
+    async newCDPSession() {
+      return cdp;
+    },
+  };
+  return {
+    url() {
+      return pageUrl;
+    },
+    context() {
+      return context;
+    },
+  };
+}
+
+await test('v0.3.0 #4: startCoverage supports Profiler-only sourceMode="fetch" without Debugger.enable and detailed=false', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pwcov-fetch-mode-'));
+  const origStream = process.env.PWCOV_CSR_STREAM;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/assets/chunk.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript' });
+      res.end('export function greet() { return "hi"; }\n//# sourceMappingURL=chunk.js.map\n');
+      return;
+    }
+    if (req.url === '/assets/chunk.js.map') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ version: 3, sources: ['../src/chunk.ts'], mappings: 'AAAA' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const streamPath = path.join(tmpDir, 'csr-fetch.jsonl');
+    process.env.PWCOV_CSR_STREAM = streamPath;
+
+    const sentMethods = [];
+    let startPreciseParams = null;
+    const mockPage = createMockPage({
+      pageUrl: `${baseUrl}/`,
+      scripts: [
+        {
+          scriptId: '10',
+          url: `${baseUrl}/assets/chunk.js`,
+          functions: [
+            {
+              functionName: 'greet',
+              ranges: [{ startOffset: 0, endOffset: 40, count: 1 }],
+              isBlockCoverage: false,
+            },
+          ],
+        },
+      ],
+      onSend(method, params) {
+        sentMethods.push(method);
+        if (method === 'Profiler.startPreciseCoverage') {
+          startPreciseParams = params;
+        }
+      },
+    });
+
+    const handle = await startCoverage(mockPage, { sourceMode: 'fetch', detailed: false });
+    assert.ok(handle, 'expected CoverageHandle');
+    assert.ok(
+      !sentMethods.includes('Debugger.enable'),
+      `expected Debugger.enable NOT to be called in sourceMode="fetch", got: ${sentMethods.join(', ')}`,
+    );
+    assert.deepEqual(startPreciseParams, { callCount: true, detailed: false });
+
+    await stopCoverage(handle, { project: { name: 'chromium' } });
+    assert.ok(
+      !sentMethods.includes('Debugger.getScriptSource'),
+      'expected Debugger.getScriptSource NOT to be called in sourceMode="fetch"',
+    );
+
+    const written = JSON.parse(fs.readFileSync(streamPath, 'utf8').trim());
+    assert.equal(written.scripts.length, 1);
+    assert.ok(written.scripts[0].source?.includes('export function greet'));
+    assert.equal(written.scripts[0].sourceMapUrl, 'chunk.js.map');
+    assert.ok(written.scripts[0].sourceMapRaw?.includes('"version":3'));
+  } finally {
+    if (origStream === undefined) {
+      delete process.env.PWCOV_CSR_STREAM;
+    } else {
+      process.env.PWCOV_CSR_STREAM = origStream;
+    }
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+await test('v0.3.0 #5: 0-script warning emits one-time hint when testInfo.title is omitted', async () => {
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const page1 = createMockPage({ pageUrl: 'http://127.0.0.1:3000/items', scripts: [] });
+    const page2 = createMockPage({ pageUrl: 'http://127.0.0.1:3000/orders', scripts: [] });
+    const h1 = await startCoverage(page1);
+    const h2 = await startCoverage(page2);
+
+    await stopCoverage(h1, { project: { name: 'chromium' } });
+    await stopCoverage(h2, { project: { name: 'chromium' } });
+  } finally {
+    console.warn = origWarn;
+  }
+
+  assert.equal(warnings.length, 2, `expected 2 zero-script warnings, got ${warnings.length}`);
+  assert.match(
+    warnings[0],
+    /title/,
+    `expected first warning without title to hint passing \`title\`, got: ${warnings[0]}`,
+  );
+  assert.doesNotMatch(
+    warnings[1],
+    /title/,
+    `expected second warning NOT to repeat the \`title\` hint, got: ${warnings[1]}`,
+  );
+});
+
+function countGzipMembers(buf) {
+  // Parse actual RFC 1952 member boundaries by decompressing member-by-member or counting headers:
+  // A single-member gzip file starts with 1f 8b 08 at offset 0 and decompresses completely in one member.
+  // To verify single-member vs concatenated multi-member gzip deterministically, use zlib.Unzip with
+  // Z_BLOCK or check if gunzip of a slice fails while scanning 1f 8b 08 00 headers.
+  let members = 0;
+  for (let i = 0; i + 10 <= buf.length; i++) {
+    if (buf[i] === 0x1f && buf[i + 1] === 0x8b && buf[i + 2] === 0x08 && buf[i + 3] === 0x00) {
+      members++;
+    }
+  }
+  return members;
+}
+
+await test('v0.3.0 #6: stopCoverage writes .jsonl.gz using one continuous gzip stream per worker', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pwcov-gzip-stream-'));
+  const origStream = process.env.PWCOV_CSR_STREAM;
+  try {
+    const gzPath = path.join(tmpDir, 'csr-local.jsonl.gz');
+    process.env.PWCOV_CSR_STREAM = gzPath;
+
+    const repeatedFunctions = Array.from({ length: 25 }, (_, idx) => ({
+      functionName: `renderItemComponent_${idx}`,
+      ranges: [{ startOffset: idx * 100, endOffset: idx * 100 + 80, count: 1 }],
+      isBlockCoverage: true,
+    }));
+
+    const rawLines = [];
+    for (let i = 0; i < 6; i++) {
+      const mockPage = createMockPage({
+        pageUrl: 'http://127.0.0.1:3000/list',
+        scripts: [
+          {
+            scriptId: String(i + 1),
+            url: 'http://127.0.0.1:3000/_next/static/chunks/app/list/page-abcdef123456.js',
+            functions: repeatedFunctions,
+          },
+        ],
+      });
+      const h = await startCoverage(mockPage);
+      await stopCoverage(h, {
+        project: { name: 'Desktop Chrome' },
+        title: `test-${i}`,
+      });
+    }
+
+    const compressed = fs.readFileSync(gzPath);
+    const decompressed = zlib.gunzipSync(compressed).toString('utf8');
+    const lines = decompressed.trim().split('\n');
+    assert.equal(lines.length, 6, 'expected all 6 JSONL records to decompress cleanly');
+    for (const l of lines) {
+      rawLines.push(l + '\n');
+    }
+
+    // Per-line gzipSync produces 6 concatenated gzip members; a continuous worker stream produces 1.
+    const perLineSize = Buffer.concat(rawLines.map((l) => zlib.gzipSync(l))).length;
+    assert.equal(
+      countGzipMembers(compressed),
+      1,
+      `expected 1 continuous gzip stream member (not per-record gzipSync), got ${countGzipMembers(compressed)}`,
+    );
+    assert.ok(
+      compressed.length < perLineSize * 0.6,
+      `expected cross-record gzip size (${compressed.length}B) to be < 60% of per-record gzipSync (${perLineSize}B)`,
+    );
+  } finally {
+    if (origStream === undefined) {
+      delete process.env.PWCOV_CSR_STREAM;
+    } else {
+      process.env.PWCOV_CSR_STREAM = origStream;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+await test('v0.3.0 #4/#5/#7: README and CHANGELOG document --list behavior, worker fixture title, and browser overhead tuning', () => {
+  const readmeEn = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+  const readmeJa = fs.readFileSync(path.join(repoRoot, 'README.ja.md'), 'utf8');
+  const changelog = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf8');
+
+  assert.match(readmeEn, /--list/, 'README.md should document playwright test --list behavior');
+  assert.match(readmeJa, /--list/, 'README.ja.md should document playwright test --list behavior');
+  assert.match(changelog, /--list/, 'CHANGELOG.md should document skipping finalize on --list');
+
+  assert.match(readmeEn, /detailed:\s*false/, 'README.md should document detailed: false tuning');
+  assert.match(
+    readmeJa,
+    /detailed:\s*false/,
+    'README.ja.md should document detailed: false tuning',
+  );
+
+  assert.match(
+    readmeEn,
+    /workerInfo/,
+    'README.md should include worker-scoped fixture title/file example',
+  );
+  assert.match(
+    readmeJa,
+    /workerInfo/,
+    'README.ja.md should include worker-scoped fixture title/file example',
+  );
 });
