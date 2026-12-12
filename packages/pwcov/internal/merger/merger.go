@@ -4,10 +4,34 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/model"
 )
+
+// IsOwnPluginScriptURL returns true when rawURL points to @himenon/playwright-coverage-reporter's
+// own runtime files (such as `bin/register.cjs`, `bin/pwcov.mjs`, or `dist/*`), even when loaded
+// from a local workspace, tarball, or symlink outside `node_modules/`.
+func IsOwnPluginScriptURL(rawURL string) bool {
+	s := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(rawURL), "\\", "/"))
+	if s == "" {
+		return false
+	}
+	if q := strings.IndexAny(s, "?#"); q >= 0 {
+		s = s[:q]
+	}
+	if strings.Contains(s, "/@himenon/playwright-coverage-reporter/") ||
+		strings.Contains(s, "@himenon+playwright-coverage-reporter") ||
+		strings.Contains(s, "/playwright-coverage-reporter/bin/") ||
+		strings.Contains(s, "/playwright-coverage-reporter/dist/") ||
+		strings.HasSuffix(s, "/packages/playwright/bin/register.cjs") ||
+		strings.HasSuffix(s, "/packages/playwright/bin/pwcov.mjs") ||
+		strings.Contains(s, "/packages/playwright/dist/") {
+		return true
+	}
+	return false
+}
 
 // V8Range mirrors CDP Profiler.CoverageRange.
 type V8Range struct {

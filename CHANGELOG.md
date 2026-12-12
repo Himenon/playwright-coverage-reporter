@@ -6,6 +6,7 @@
 ### Features
 
 * fix tsx function/union coverage, add register preload, gzipped CSR streams, multi-server config, and tsx-api-app example ([af9ff9b](https://github.com/Himenon/playwright-coverage-reporter/commit/af9ff9b4035f7feedd57f13946270e9a2065fdb6))
+* skip `pwcov finalize` when zero tests were executed (such as `playwright test --list`) so listing tests does not fail in environments without `rootDir` or coverage artifacts ([af9ff9b](https://github.com/Himenon/playwright-coverage-reporter/commit/af9ff9b4035f7feedd57f13946270e9a2065fdb6))
 
 ## [0.2.2](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.2.1...@himenon/playwright-coverage-reporter-v0.2.2) (2026-12-12)
 

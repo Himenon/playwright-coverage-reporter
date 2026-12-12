@@ -84,6 +84,9 @@ func IngestStreamFile(path string, cm *merger.ChunkMerger) (int, error) {
 				proj = "default"
 			}
 			for _, sc := range rec.Scripts {
+				if merger.IsOwnPluginScriptURL(sc.URL) {
+					continue
+				}
 				cm.AddScript(proj, env, sc)
 				count++
 			}
@@ -131,6 +134,9 @@ func IngestNodeV8Dir(dir string, playwrightProject string, skipPIDs map[int]bool
 			continue
 		}
 		for _, sc := range file.Result {
+			if merger.IsOwnPluginScriptURL(sc.URL) {
+				continue
+			}
 			if cacheEntry, ok := file.SourceMapCache[sc.URL]; ok {
 				if len(cacheEntry.Data) > 0 && string(cacheEntry.Data) != "null" && sc.SourceMapRaw == "" {
 					sc.SourceMapRaw = string(cacheEntry.Data)

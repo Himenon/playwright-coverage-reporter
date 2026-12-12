@@ -169,19 +169,25 @@ await describe('E2E coverage regression suite (tsc --sourceMap + HTTP .map + Chr
     }
   });
 
-  async function collectAndFinalize(caseName, routePath, extraArgs = []) {
+  async function collectAndFinalize(
+    caseName,
+    routePath,
+    extraArgs = [],
+    coverageOptions = {},
+    ext = '.jsonl',
+  ) {
     const caseDir = path.join(tmpDir, `.pwcov-${caseName}`);
-    const streamPath = path.join(caseDir, 'csr.jsonl');
+    const streamPath = path.join(caseDir, `csr${ext}`);
     const reportDir = path.join(caseDir, 'report');
     fs.mkdirSync(caseDir, { recursive: true });
     process.env.PWCOV_CSR_STREAM = streamPath;
 
     const context = await browser.newContext();
     try {
-      const handle = await startContextCoverage(context);
+      const handle = await startContextCoverage(context, coverageOptions);
       const page = await handle.newPage();
       await page.goto(`${baseUrl}${routePath}`, { waitUntil: 'networkidle' });
-      await handle.stop({ project: { name: 'chromium' } });
+      await handle.stop({ project: { name: 'chromium' }, title: caseName });
     } finally {
       await context.close();
     }
@@ -222,6 +228,17 @@ await describe('E2E coverage regression suite (tsc --sourceMap + HTTP .map + Chr
   await it('resolves HTTP-served relative tsc sourcemaps without --build-dir (arbitrary URL fallback)', async () => {
     const result = await collectAndFinalize('plainjs-http-map', '/plain');
     assertExpectedCoverage('plainjs-http-map', result);
+  });
+
+  await it('collects accurate coverage with Profiler-only sourceMode="fetch" and continuous .jsonl.gz stream (v0.3.0 #4 & #6)', async () => {
+    const result = await collectAndFinalize(
+      'fetch-mode-gzip',
+      '/plain',
+      [],
+      { sourceMode: 'fetch', detailed: true },
+      '.jsonl.gz',
+    );
+    assertExpectedCoverage('fetch-mode-gzip', result);
   });
 
   await it('warns when startContextCoverage attaches after navigation or collects 0 scripts (v0.2.1 #3)', async () => {

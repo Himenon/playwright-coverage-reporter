@@ -153,6 +153,7 @@ func mergeFileCoverage(dst, src *model.FileCoverage) {
 			if dst.Functions[idx].Counts == nil {
 				dst.Functions[idx].Counts = model.ProjectCounts{}
 			}
+			dst.Functions[idx].DeclLine = dst.Functions[idx].DeclLine || fn.DeclLine
 			dst.Functions[idx].Counts.Merge(fn.Counts)
 		} else {
 			fnIndex[k] = len(dst.Functions)
@@ -162,6 +163,7 @@ func mergeFileCoverage(dst, src *model.FileCoverage) {
 				StartCol:  fn.StartCol,
 				EndLine:   fn.EndLine,
 				EndCol:    fn.EndCol,
+				DeclLine:  fn.DeclLine,
 				Counts:    fn.Counts.Clone(),
 			})
 		}

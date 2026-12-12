@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FullConfig, FullResult, Reporter } from '@playwright/test/reporter';
 import {
@@ -38,12 +38,31 @@ export class CoverageReporter implements Reporter {
     mkdirSync(tempDir, { recursive: true });
 
     const shardTag = this.shard ? `shard-${this.shard.current}-of-${this.shard.total}` : 'local';
-    // Use concatenated gzip (.jsonl.gz) so large multi-hundred-test shards stay compact on disk.
+    // Use per-worker continuous gzip streams (`csr-<tag>.worker-<pid>.jsonl.gz`) so repeated
+    // script URLs and function offsets compress across records without cross-worker contention.
     this.csrStreamPath = join(tempDir, `csr-${shardTag}.jsonl.gz`);
     rmSync(this.csrStreamPath, { force: true });
+    const workerPrefix = `csr-${shardTag}.worker-`;
+    for (const entry of readdirSync(tempDir)) {
+      if (entry.startsWith(workerPrefix)) {
+        rmSync(join(tempDir, entry), { force: true });
+      }
+    }
     rmSync(join(tempDir, '.source-markers'), { recursive: true, force: true });
     rmSync(join(tempDir, '.map-markers'), { recursive: true, force: true });
     process.env.PWCOV_CSR_STREAM = this.csrStreamPath;
+    process.env.PWCOV_CSR_PER_WORKER_BASE = this.csrStreamPath;
+
+    if (this.options.browser?.detailed !== undefined) {
+      process.env.PWCOV_BROWSER_DETAILED = String(this.options.browser.detailed);
+    } else {
+      delete process.env.PWCOV_BROWSER_DETAILED;
+    }
+    if (this.options.browser?.sourceMode) {
+      process.env.PWCOV_BROWSER_SOURCE_MODE = this.options.browser.sourceMode;
+    } else {
+      delete process.env.PWCOV_BROWSER_SOURCE_MODE;
+    }
 
     // If server.cdp is configured on one or more servers, spawn `pwcov collect-cdp` in the
     // background so it calls Profiler.startPreciseCoverage at test start and holds until onEnd.

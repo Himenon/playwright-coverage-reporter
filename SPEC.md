@@ -111,13 +111,13 @@ flowchart TB
 Chromium 系ブラウザに対しては Playwright の `BrowserContext.newCDPSession(page)` を利用し、テスト単位で V8 Precise Coverage を取得する。
 
 1. **テスト開始時（自動 Fixture）**:
-   - `Profiler.enable`
-   - `Profiler.startPreciseCoverage({ callCount: true, detailed: true })`
+   - `browser.sourceMode`（既定 `'debugger'`）に応じて `Debugger.enable`（`'debugger'` 時のみ）および `Profiler.enable` を有効化する。`'fetch'` または `'disk'` 指定時は `Debugger.enable` を省略し、V8 のデバッガ有効化による実行速度低下を回避できる。
+   - `Profiler.startPreciseCoverage({ callCount: true, detailed: browser.detailed ?? true })`（`detailed: false` で軽量な関数単位カバレッジも選択可能）。
    - `context.on('page', ...)` を監視し、テスト中に開かれた新規タブ・ポップアップにも自動で CDP セッションをアタッチする。
 2. **テスト終了時**:
    - `Profiler.takePreciseCoverage()` で `ScriptCoverage[]` を回収。
-   - 初出の `scriptId` / `url` についてはスクリプト本文（またはローカル `.next/static` 上の対応ファイル）と `sourceMapURL` を解決し、ローカル IPC（Unix Domain Socket / Named Pipe）経由で Go Collector Daemon へストリーム送信する。
-   - メタデータとして **`playwrightProject: testInfo.project.name`** と `env: "csr"` を付与する。
+   - 初出の `scriptId` / `url` については、`sourceMode: 'debugger'` では `Debugger.getScriptSource`、`'fetch'` では `Profiler.takePreciseCoverage` の `url` に対する Node.js 側 HTTP `fetch`（ワーカー内キャッシュ＋クロスワーカー重複排除）、`'disk'` では Go 側の `buildDir` / `staticDirs` ローカル解決を用いてスクリプト本文と `sourceMapURL` を解決し、Playwright ワーカーごとに 1 本の連続 gzip ストリーム（`csr-<tag>.worker-<pid>.jsonl.gz`）へ書き出す。
+   - メタデータとして **`playwrightProject: testInfo.project.name`** と `env: "csr"` を付与する。0 スクリプト回収警告等で `testInfo.title` が省略されている場合は、`title` を渡すとテスト名を表示できる旨をプロセスあたり 1 度だけ案内する。
 
 > [!NOTE]
 > V8 Precise Coverage は Chromium の CDP 機能であるため、Firefox / WebKit の Playwright Project が設定に含まれる場合は自動スキップし、レポート上で `Non-Chromium (V8 Coverage N/A)` として明示する。モバイル表示のカバレッジ計測は Chromium のデバイスエミュレーション（例: `devices['Pixel 7']` 等）で計測可能である。
@@ -184,7 +184,7 @@ Next.js では同一の `.tsx` ファイルが SSR 用と CSR 用で別々にバ
    - 一度も実行されなかったファイルも、この時点で `0 / N`（0% カバレッジ）として該当 Workspace Project の母集団へ登録される。
 3. **SourceMap 解決座標の投影（UTF-16・スパン重なり・V8 関数直接投影）**:
    - CSR チャンクおよび SSR チャンクから逆引きされたマッピングスパン `[mStart, mEnd)` と V8 区間の重なり（長さ 1 以上・終端記号マッピングガード付き）を Canonical Source Grid に投影してカウントを加算する。これにより SSR 専用分岐と CSR 専用分岐が 1 ファイル上で正確に統合され、未実行分岐の隣接汚染を防ぐ。
-   - 関数カバレッジは V8 の `FunctionCoverage`（`ranges[0]`）を直接 SourceMap 逆引きして投影するため、宣言行の外側スコープ実行によって未呼び出し関数が誤って実行済みになることはない。
+   - 関数カバレッジは V8 の `FunctionCoverage`（`ranges[0]`）を直接 SourceMap 逆引きして投影する。さらに単独の関数・メソッド宣言行（`DeclLine`）には当該関数の実行回数ベクタを適用するため、モジュール初期化スコープ（`export` や `esbuild` / `tsx` の `__name(fn, "fn")` ヘルパー等）の実行によって未呼び出し関数の宣言行が誤って実行済み（`DA:line,1`）になることはない。
 
 ### 5.3 Next.js & Monorepo 対応 SourceMap パス正規化
 
@@ -192,14 +192,14 @@ Next.js（Webpack / Turbopack）が出力する SourceMap 内の `sources` パ�
 
 - `webpack://_N_E/./src/...` / `webpack://<pkg>/../../packages/ui/...` → ワークスペース基準でパス解決して正規化
 - `turbopack:///[project]/packages/ui/...` → `packages/ui/...`
-- `?xxxx`（Webpack ローダークエリ）の除去、`node_modules/`・`webpack/runtime/`・`.next/` 内部生成コードの自動除外
+- `?xxxx`（Webpack ローダークエリ）の除去、`node_modules/`・`webpack/runtime/`・`.next/` 内部生成コード・およびプラグイン自身のランタイムファイル（`@himenon/playwright-coverage-reporter` の `bin/register.cjs` / `bin/pwcov.mjs` / `dist/*`、`node_modules/` 外のワークスペース解決時を含む）の取り込み・`unmapped` 集計からの自動除外
 - ブラウザへ `.map` ファイルを公開配信しない設定でも、URL `/_next/static/...` や `staticDirs` マッピングをローカルディスクの `.map` へ直接マッピングして高速読込する。
 - SourceMap の解決優先順位は **ローカルディスク `.map` → HTTP 経由で取得した `SourceMapRaw`（`buildDir` / `staticDirs` から `mapDir` を復元し、解決不能な相対パスは走査済み `ir.Files` に対してサフィックス照合）→ インライン `data:` URI** とする。
 - `NODE_V8_COVERAGE` の `source-map-cache` が `lineLengths` を提供する場合（`tsx` / `esbuild-register` 等のランタイムトランスパイル）は、ディスク上の元 `.ts` ファイルではなく `lineLengths` から `OffsetIndex` を構築し、バンドラ合成ヘルパー関数（`__name` 等）は関数母数から除外する。
 - 分岐（三項演算子 `? :`・論理演算子 `||` / `&&` / `??`）の列範囲は式前後の空白・区切り記号を除いた半開区間 `[StartCol, EndCol)` として扱い、未実行分岐直後の空白トークンによる誤加算を防ぐ。
-- ブラウザ側 CSR ストリームは連結 gzip 形式（`csr-*.jsonl.gz`）で書き出して大規模 Shard のディスク消費を抑え、`pwcov` の `IngestStreamFile` は gzip マジックバイトを自動判別して `.jsonl` / `.jsonl.gz` の双方を読み込む。
+- ブラウザ側 CSR ストリームは Playwright ワーカープロセスごとに 1 本の連続 gzip ストリーム（`csr-<tag>.worker-<pid>.jsonl.gz`、レコード間で LZ77 辞書を共有しつつ各レコード flush 時点で有効な RFC 1952 フッタを維持）として書き出して大規模 Shard のディスク消費を抑える。`pwcov finalize` の `--csr-stream` は繰り返し指定と `.worker-*` ファイルの自動展開に対応し、`IngestStreamFile` は単一・連結両方の gzip / 非圧縮 `.jsonl` を自動判別して読み込む。
 - 複数サーバープロセス（例: Next.js + `tsx` API サーバー）に対応するため、`server` オプションは単体または配列（`ServerCoverageOptions | ServerCoverageOptions[]`）を受け取り、CLI では `--v8-dir`（`label=dir` 形式対応）・`--build-dir`・`--ssr-stream`・`--skip-pid-file` を繰り返し指定できる。
-- `NODE_V8_COVERAGE` の安全な書き出し補助として `@himenon/playwright-coverage-reporter/register`（`SIGTERM`/`SIGINT`/`SIGHUP`/`SIGUSR2` 時に他リスナーが無ければ `process.exit(0)` を1回だけ呼ぶ preload）を提供する。
+- `NODE_V8_COVERAGE` の安全な書き出し補助として `@himenon/playwright-coverage-reporter/register`（`SIGTERM`/`SIGINT`/`SIGHUP`/`SIGUSR2` 時に他リスナーが無ければ `process.exit(0)` を1回だけ呼ぶ preload）を提供する。`PWCOV_REGISTER_DEBUG=1` 設定時は読み込み時・シグナル受信時（シグナル名、リスナー件数、`process.exit(0)` 呼び出しまたは他リスナーへの委譲）・終了時（終了コード）を標準エラーへ 1 行ずつ出力する。
 - `pwcov finalize` / `pwcov merge` は `files=X (hit=Y)` や全体カバレッジ率を標準エラーへ出力し、`--verbose` 時は `unmapped` の理由別内訳と上位 URL を出力する。また `playwright test --list` など実行テスト数が 0 件の場合は `finalize` をスキップする。
 
 ---

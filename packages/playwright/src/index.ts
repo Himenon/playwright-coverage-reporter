@@ -1,6 +1,11 @@
 export { CoverageReporter, withCoverageReporter, default } from './reporter.js';
 export { coverageFixture, startContextCoverage, startCoverage, stopCoverage } from './fixture.js';
-export type { ContextCoverageHandle, CoverageHandle } from './fixture.js';
+export type {
+  ContextCoverageHandle,
+  CoverageHandle,
+  CoverageTestInfo,
+  StartCoverageOptions,
+} from './fixture.js';
 export {
   buildFinalizeArgs,
   getPlatformPackageName,
@@ -10,8 +15,10 @@ export {
   resolveBinaryPath,
 } from './binary.js';
 export type {
+  BrowserCoverageOptions,
   CoverageReporterOptions,
   ReportFormat,
+  ScriptSourceMode,
   ServerCoverageOptions,
   StreamRecord,
   V8Function,

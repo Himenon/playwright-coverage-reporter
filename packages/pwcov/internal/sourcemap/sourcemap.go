@@ -409,6 +409,9 @@ func isIgnoredScriptURL(rawURL string) bool {
 	if s == "" {
 		return true
 	}
+	if merger.IsOwnPluginScriptURL(rawURL) {
+		return true
+	}
 	if strings.HasPrefix(s, "node:") ||
 		strings.HasPrefix(s, "internal/") ||
 		strings.HasPrefix(s, "extensions::") ||
@@ -1012,7 +1015,79 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		return fc
 	}
 
-	// Project collected line hits onto the Canonical Source Grid in ir.
+	// 1. Project V8 FunctionCoverage directly onto fc.Functions FIRST so declaration lines
+	// of standalone functions/methods use the function's own execution count (preventing
+	// module-level `export` / esbuild `__name(fn, "fn")` boilerplate from marking uncalled
+	// function declaration lines as covered).
+	for _, fh := range allFuncs {
+		fc := resolveFileCoverage(fh.path)
+		if fc == nil {
+			continue
+		}
+		for proj := range fh.counts {
+			ir.RegisterPlaywrightProject(proj)
+		}
+
+		matched := false
+		hasInlineOnSameLine := false
+		for i := range fc.Functions {
+			fn := &fc.Functions[i]
+			if fn.StartLine == fh.startLine && !fn.DeclLine {
+				hasInlineOnSameLine = true
+			}
+			if fn.StartLine == fh.startLine && (fn.Name == fh.name || fn.Name == "<anonymous>" || fn.Name == "<arrow>" || fh.name == "<anonymous>") {
+				if fn.Name == "<anonymous>" || fn.Name == "<arrow>" {
+					if fh.name != "" && fh.name != "<anonymous>" {
+						fn.Name = fh.name
+					}
+				}
+				if fn.Counts == nil {
+					fn.Counts = model.ProjectCounts{}
+				}
+				fn.Counts.Merge(fh.counts)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			counts := model.ProjectCounts{}
+			counts.Merge(fh.counts)
+			isNamedDecl := fh.name != "" && fh.name != "<anonymous>" && fh.name != "<arrow>" && !hasInlineOnSameLine && fh.startCol <= 24
+			fc.Functions = append(fc.Functions, model.FunctionCoverage{
+				Name:      fh.name,
+				StartLine: fh.startLine,
+				StartCol:  fh.startCol,
+				EndLine:   fh.endLine,
+				DeclLine:  isNamedDecl,
+				Counts:    counts,
+			})
+		}
+		if hasPositiveCount(fh.counts) {
+			stats.FunctionHitsProjected++
+		}
+	}
+
+	// Build per-file declaration-line count overrides for standalone function/method declarations.
+	type fileDeclLine struct {
+		path string
+		line int
+	}
+	declLines := make(map[fileDeclLine]model.ProjectCounts)
+	for path, fc := range ir.Files {
+		for _, fn := range fc.Functions {
+			if !fn.DeclLine || fn.StartLine <= 0 {
+				continue
+			}
+			k := fileDeclLine{path: path, line: fn.StartLine}
+			if declLines[k] == nil {
+				declLines[k] = model.ProjectCounts{}
+			}
+			mergeMaxCounts(declLines[k], fn.Counts)
+		}
+	}
+
+	// 2. Project collected line hits onto the Canonical Source Grid in ir, deferring
+	// standalone function declaration lines to their V8 function execution counts.
 	for _, h := range allLines {
 		fc := resolveFileCoverage(h.path)
 		if fc == nil {
@@ -1020,6 +1095,9 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		}
 		for proj := range h.counts {
 			ir.RegisterPlaywrightProject(proj)
+		}
+		if _, isDeclLine := declLines[fileDeclLine{path: h.path, line: h.line}]; isDeclLine {
+			continue
 		}
 
 		// For files scanned by ScanWorkspace (SourceHash != ""), do not inflate the denominator
@@ -1042,48 +1120,30 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		}
 	}
 
-	// Project V8 FunctionCoverage directly onto fc.Functions.
-	// Matches existing scanned functions by (StartLine, Name) or adds V8-discovered functions
-	// (such as class methods / getters / constructors) with their exact V8 call counts.
-	for _, fh := range allFuncs {
-		fc := resolveFileCoverage(fh.path)
+	// Apply function execution counts onto standalone function declaration lines.
+	for k, cnt := range declLines {
+		fc := ir.Files[k.path]
 		if fc == nil {
 			continue
 		}
-		for proj := range fh.counts {
-			ir.RegisterPlaywrightProject(proj)
-		}
-
-		matched := false
-		for i := range fc.Functions {
-			fn := &fc.Functions[i]
-			if fn.StartLine == fh.startLine && (fn.Name == fh.name || fn.Name == "<anonymous>" || fn.Name == "<arrow>" || fh.name == "<anonymous>") {
-				if fn.Name == "<anonymous>" || fn.Name == "<arrow>" {
-					if fh.name != "" && fh.name != "<anonymous>" {
-						fn.Name = fh.name
-					}
-				}
-				if fn.Counts == nil {
-					fn.Counts = model.ProjectCounts{}
-				}
-				fn.Counts.Merge(fh.counts)
-				matched = true
-				break
+		if fc.SourceHash != "" && len(fc.Lines) > 0 {
+			if _, tracked := fc.Lines[k.line]; !tracked {
+				continue
 			}
 		}
-		if !matched {
-			counts := model.ProjectCounts{}
-			counts.Merge(fh.counts)
-			fc.Functions = append(fc.Functions, model.FunctionCoverage{
-				Name:      fh.name,
-				StartLine: fh.startLine,
-				StartCol:  fh.startCol,
-				EndLine:   fh.endLine,
-				Counts:    counts,
-			})
+		if fc.Lines[k.line] == nil {
+			fc.Lines[k.line] = model.ProjectCounts{}
 		}
-		if hasPositiveCount(fh.counts) {
-			stats.FunctionHitsProjected++
+		if !hasPositiveCount(cnt) {
+			continue
+		}
+		fc.Lines[k.line].Merge(cnt)
+		stats.LineHitsProjected++
+		for _, ec := range cnt {
+			if ec.SSR > 0 {
+				stats.SSRLineHitsProjected++
+				break
+			}
 		}
 	}
 

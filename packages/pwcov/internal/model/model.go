@@ -107,6 +107,7 @@ type FunctionCoverage struct {
 	StartCol  int           `json:"startCol"`
 	EndLine   int           `json:"endLine"`
 	EndCol    int           `json:"endCol"`
+	DeclLine  bool          `json:"declLine,omitempty"`
 	Counts    ProjectCounts `json:"counts"`
 }
 

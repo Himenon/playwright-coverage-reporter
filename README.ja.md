@@ -81,11 +81,59 @@ export const test = base.extend<{ authedPage: Page }>({
 });
 ```
 
+**worker 単位のフィクスチャ**（`scope: 'worker'`）では `testInfo` の代わりに `workerInfo` が渡されます。`workerInfo.project` とあわせて `title` と `file` を渡すと、0 スクリプト回収などの `[pwcov]` 警告にフィクスチャ名・ファイル名を表示できます（`title` を省略した場合は、`title` を渡すとテスト名を表示できる旨を 1 度だけ案内します）。
+
+```ts
+import { fileURLToPath } from 'node:url';
+import { test as base, type Page } from '@playwright/test';
+import { startCoverage, stopCoverage } from '@himenon/playwright-coverage-reporter';
+
+export const test = base.extend<Record<string, never>, { sharedPage: Page }>({
+  sharedPage: [
+    async ({ browser }, use, workerInfo) => {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const handle = await startCoverage(page);
+      await use(page);
+      await stopCoverage(handle, {
+        project: workerInfo.project,
+        title: 'sharedPage (worker fixture)',
+        file: fileURLToPath(import.meta.url),
+      });
+      await context.close();
+    },
+    { scope: 'worker' },
+  ],
+});
+```
+
 > **移行の注意（v0.2.0 からの `startContextCoverage` 利用者向け）:** 従来 `const handle = await startContextCoverage(context); const page = await context.newPage();` のように `context.newPage()` を直接呼んでいた場合は、`const page = await handle.newPage();`（または `page.goto()` 前に `await handle.track(page)` / `await startCoverage(page)`）へ書き換えてください。`context.newPage()` の直接呼び出しでは `context.on('page')` による CDP アタッチが遷移に間に合わずスクリプトを取りこぼすことがあり、該当ケース（遷移後のアタッチ完了・0 スクリプト回収）では `[pwcov]` 警告を出力します。
 
 - **既定の除外**: `*.test.*` / `*.spec.*` / `*.stories.*`（および `node_modules` / `.next` / `.git` / `.pwcov` / パッケージ直下の `dist`・`build`・`coverage`）は、`exclude` を指定しても自動で除外されます（無効化したい場合は `useDefaultExcludes: false`）。
 - **外部ソースマップ（Next.js 以外 / Vite / 静的配信）**: `//# sourceMappingURL=...` の外部 `.map` は CSR 回収時に自動取得（チャンク単位で重複排除）され、HTTP 非公開の場合は `staticDirs: { '/assets/': 'dist/assets' }` でローカルディスクへマッピングできます。
 - **診断ログ**: `pwcov finalize` および `pwcov merge` は取り込み件数・`files=X (hit=Y)`・全体スコア（`merge`）を標準エラーへ出力し、0 件時や `server.v8CoverageDir` からの一致 0 件時に警告を出します。`verbose: true` を指定すると `unmapped` の理由別内訳と上位 URL も出力します（`failOnEmpty: true` で非ゼロ終了も可能）。
+- **実行テスト 0 件時（`playwright test --list` 等）**: `CoverageReporter` は `onTestBegin` で実際に実行されたテスト件数を数えており、`playwright test --list` やフィルタ結果 0 件など実行テストが 0 件のときは `pwcov finalize` を呼び出しません（`rootDir` やビルド成果物が存在しない環境でも `--list` が失敗しません）。
+
+### ブラウザ側計測の実行時間への影響と軽量化設定
+
+既定ではページごとに CDP の `Debugger.enable` とブロック単位の `Profiler.startPreciseCoverage({ callCount: true, detailed: true })` を有効化します。
+
+- **見込まれる実行時間の増加とタイムアウトの目安**: 一般的なページでは約 10〜30%、数百件の要素が並ぶ重い DOM / JS 操作ページでは V8 デバッガ・ブロック計測の負荷により 1.5〜2 倍程度かかる場合があります。カバレッジ計測を有効にした CI ジョブでは、3 秒などの短いクリック・アサーション制限時間を 5〜10 秒程度（`use.actionTimeout` や `expect.timeout` で 1.5〜2 倍目安）へ延ばすことを推奨します。
+- **`Debugger.enable` を使わない取得（`sourceMode: 'fetch'` または `'disk'`）**: `Debugger.enable` を省略して `Profiler` のみで計測し、`Profiler.takePreciseCoverage` の結果に含まれる URL からスクリプト本文と SourceMap を解決します（`'fetch'` はユニーク URL ごとに 1 回だけ HTTP 取得、`'disk'` は `server.buildDir` / `staticDirs` からローカルファイルを参照。HTML 内のインライン `<script>` は対象外になります）。
+- **関数単位の計測（`detailed: false`）**: V8 の計測粒度をブロック単位から関数単位へ切り替え、実行時のオーバーヘッドを最小化します（呼び出された関数内の行・分岐は関数単位の粒度になります）。
+
+```ts
+withCoverageReporter({
+  rootDir: '.',
+  include: ['src/**/*.{ts,tsx}'],
+  browser: {
+    sourceMode: 'fetch', // 'debugger' (既定) | 'fetch' | 'disk'
+    detailed: false, // true (既定: ブロック単位) | false (関数単位)
+  },
+});
+```
+
+`startCoverage(page, options)` や `startContextCoverage(context, options)` の第 2 引数に直接 `{ sourceMode: 'fetch', detailed: false }` を渡すこともできます。
 
 ### サーバープロセスの止め方（`NODE_V8_COVERAGE` の書き出し）
 
@@ -107,7 +155,7 @@ NODE_V8_COVERAGE=.pwcov/v8-server \
   tsx src/server.ts
 ```
 
-この preload は `SIGTERM` / `SIGINT` / `SIGHUP` / `SIGUSR2` を捕捉し、アプリ独自のリスナーがなければ `process.exit(0)` を 1 回だけ呼び出し、書き出し中の重複シグナルを無視します。Playwright の `webServer` 外でサーバーを起動している場合は、reporter の `onEnd` より前に実行される `globalTeardown` で `SIGTERM` を送り、終了を待ってください。
+この preload は `SIGTERM` / `SIGINT` / `SIGHUP` / `SIGUSR2` を捕捉し、アプリ独自のリスナーがなければ `process.exit(0)` を 1 回だけ呼び出し、書き出し中の重複シグナルを無視します。CI 等で終了挙動を調査したい場合は、サーバープロセスに `PWCOV_REGISTER_DEBUG=1` を設定すると、読み込み時・シグナル受信時（シグナル名、リスナー件数、`process.exit(0)` を呼んだか他リスナーへ委譲したか）・終了時（終了コード）を標準エラーへ 1 行ずつ記録します。Playwright の `webServer` 外でサーバーを起動している場合は、reporter の `onEnd` より前に実行される `globalTeardown` で `SIGTERM` を送り、終了を待ってください。
 
 ### 複数サーバープロセス（例: Next.js + `tsx` API サーバー）の同時計測
 

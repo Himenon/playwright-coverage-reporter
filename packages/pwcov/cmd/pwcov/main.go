@@ -184,6 +184,39 @@ func parseStaticDirs(entries []string) map[string]string {
 	return out
 }
 
+// expandCSRStreamPaths expands each --csr-stream path to include both the exact path
+// and any per-worker continuous gzip stream files (`<stem>.worker-*.jsonl.gz` / `.jsonl`).
+func expandCSRStreamPaths(rawPaths []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, p := range rawPaths {
+		if p == "" {
+			continue
+		}
+		add(p)
+		for _, suffix := range []string{".jsonl.gz", ".jsonl"} {
+			if strings.HasSuffix(p, suffix) {
+				stem := strings.TrimSuffix(p, suffix)
+				matches, err := filepath.Glob(stem + ".worker-*" + suffix)
+				if err == nil {
+					sort.Strings(matches)
+					for _, m := range matches {
+						add(m)
+					}
+				}
+				break
+			}
+		}
+	}
+	return out
+}
+
 func runFinalize(args []string) error {
 	fs := flag.NewFlagSet("finalize", flag.ContinueOnError)
 	rootDir := fs.String("root", ".", "Monorepo or workspace root directory")
@@ -195,7 +228,8 @@ func runFinalize(args []string) error {
 	include := fs.String("include", "", "Comma-separated include globs (POSIX)")
 	exclude := fs.String("exclude", "", "Comma-separated exclude globs (POSIX)")
 	noDefaultExcludes := fs.Bool("no-default-excludes", false, "Disable default *.test.* / *.spec.* / *.stories.* exclusions")
-	csrStream := fs.String("csr-stream", "", "Path to JSONL CSR coverage stream file")
+	var csrStreamFlags multiFlag
+	fs.Var(&csrStreamFlags, "csr-stream", "Path to JSONL / .jsonl.gz CSR coverage stream file (repeatable)")
 	var ssrStreamFlags multiFlag
 	fs.Var(&ssrStreamFlags, "ssr-stream", "Path to JSONL SSR coverage stream file (from pwcov collect-cdp, repeatable)")
 	var skipPIDFileFlags multiFlag
@@ -258,11 +292,12 @@ func runFinalize(args []string) error {
 	csrScripts := 0
 	ssrScripts := 0
 
-	// 1. Ingest CSR V8 coverage JSONL stream from Playwright fixtures.
-	if *csrStream != "" {
-		n, err := v8ingest.IngestStreamFile(*csrStream, cm)
+	// 1. Ingest CSR V8 coverage JSONL / .jsonl.gz stream(s) from Playwright fixtures,
+	// including any per-worker continuous gzip stream files (`<base>.worker-*.jsonl.gz`).
+	for _, streamPath := range expandCSRStreamPaths(csrStreamFlags) {
+		n, err := v8ingest.IngestStreamFile(streamPath, cm)
 		if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("ingest csr stream: %w", err)
+			return fmt.Errorf("ingest csr stream (%s): %w", streamPath, err)
 		}
 		csrScripts += n
 	}

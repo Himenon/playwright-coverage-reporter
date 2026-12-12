@@ -2,12 +2,14 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { CoverageReporterOptions } from './types.js';
 
 export const PACKAGE_SCOPE = '@himenon';
 export const PACKAGE_BASE_NAME = 'playwright-coverage-reporter';
 
 const require = createRequire(import.meta.url);
+const currentDir = dirname(fileURLToPath(import.meta.url));
 
 /**
  * Returns the platform-specific npm optionalDependency package name for the given os/arch.
@@ -55,6 +57,11 @@ export function resolveBinaryPath(explicit?: string): string {
   const localBin = resolve(process.cwd(), 'bin', binName);
   if (existsSync(localBin)) {
     return localBin;
+  }
+  // Fallback for monorepo development when invoked from an example/workspace subdirectory.
+  const monorepoBin = resolve(currentDir, '..', '..', '..', 'bin', binName);
+  if (existsSync(monorepoBin)) {
+    return monorepoBin;
   }
   return binName;
 }

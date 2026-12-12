@@ -504,3 +504,24 @@ await test('v0.3.0 #4/#5/#7: README and CHANGELOG document --list behavior, work
     'README.ja.md should include worker-scoped fixture title/file example',
   );
 });
+
+await test('pwcov.mjs CLI wrapper aborts immediately instead of fork-looping when native binary is missing', async () => {
+  const pwcovCli = path.join(pkgRoot, 'bin', 'pwcov.mjs');
+  const res = await new Promise((resolveDone, rejectDone) => {
+    const child = spawn(process.execPath, [pwcovCli, 'version'], {
+      env: { ...process.env, PWCOV_WRAPPER_ACTIVE: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.once('error', rejectDone);
+    child.once('close', (code) => {
+      resolveDone({ code, stderr });
+    });
+  });
+  assert.equal(res.code, 1);
+  assert.match(res.stderr, /native Go binary not found/);
+});

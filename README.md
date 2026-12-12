@@ -81,11 +81,59 @@ export const test = base.extend<{ authedPage: Page }>({
 });
 ```
 
+For **worker-scoped fixtures** (`scope: 'worker'`), Playwright provides `workerInfo` instead of `testInfo`. Pass `title` and `file` alongside `workerInfo.project` so any `[pwcov]` diagnostic warning (such as 0 collected scripts) can display which fixture or test triggered it (if `title` is omitted, `[pwcov]` appends a one-time hint):
+
+```ts
+import { fileURLToPath } from 'node:url';
+import { test as base, type Page } from '@playwright/test';
+import { startCoverage, stopCoverage } from '@himenon/playwright-coverage-reporter';
+
+export const test = base.extend<Record<string, never>, { sharedPage: Page }>({
+  sharedPage: [
+    async ({ browser }, use, workerInfo) => {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const handle = await startCoverage(page);
+      await use(page);
+      await stopCoverage(handle, {
+        project: workerInfo.project,
+        title: 'sharedPage (worker fixture)',
+        file: fileURLToPath(import.meta.url),
+      });
+      await context.close();
+    },
+    { scope: 'worker' },
+  ],
+});
+```
+
 > **Migration note (`startContextCoverage` from v0.2.0):** If you previously wrote `const handle = await startContextCoverage(context); const page = await context.newPage();`, migrate to `const page = await handle.newPage();` (or `await handle.track(page)` / `await startCoverage(page)` before `page.goto()`). Calling `context.newPage()` directly races with `context.on('page')` CDP attachment and can miss initial scripts; `[pwcov]` now logs a warning when attachment completes after navigation or collects 0 scripts.
 
 - **Default Excludes**: `*.test.*`, `*.spec.*`, `*.stories.*` (plus `node_modules`, `.next`, `.git`, `.pwcov`, `playwright-report`, `test-results`, and package-root `dist`/`build`/`coverage`) are excluded by default even when custom `exclude` patterns are set. Pass `useDefaultExcludes: false` to disable default test/story exclusions.
 - **External SourceMaps (non-Next.js / Vite / Static Servers)**: External `.map` files referenced via `//# sourceMappingURL=...` are fetched automatically during CSR collection (deduplicated once per chunk), or can be mapped to local disk via `staticDirs: { '/assets/': 'dist/assets' }`.
 - **Empty Coverage Diagnostics**: `pwcov finalize` and `pwcov merge` print diagnostic summaries (`scripts`, `chunks`, `hits`, `files=X (hit=Y)`, and overall percentages on `merge`) to stderr, warn if zero hits or zero `v8CoverageDir` server hits were recorded, and show unmapped reason breakdowns + top URLs with `verbose: true`. Set `failOnEmpty: true` to fail CI on empty coverage.
+- **Zero Executed Tests (`playwright test --list`)**: `CoverageReporter` counts executed tests via `onTestBegin` and automatically skips `pwcov finalize` when 0 tests ran (such as `playwright test --list` or filtered runs matching no tests), so listing tests never fails in environments without `rootDir` or build artifacts.
+
+### Browser Coverage Performance & Tuning
+
+By default, browser CSR collection enables CDP `Debugger.enable` and block-level `Profiler.startPreciseCoverage({ callCount: true, detailed: true })` per page.
+
+- **Expected Runtime Overhead & Timeouts**: Typical E2E suites see ~10–30% extra browser execution time, while DOM-heavy pages (e.g., lists/tables rendering hundreds of interactive elements) can slow down by ~1.5x–2x under V8 debugging/block instrumentation. For CI jobs with coverage enabled, consider relaxing tight per-action timeouts (e.g., increasing 3s click/expect timeouts to 5s–10s via `use.actionTimeout` or `expect.timeout`).
+- **Skip `Debugger.enable` (`sourceMode: 'fetch'` or `'disk'`)**: Disables V8's debugger hook (`Profiler`-only) and resolves script sources from the URLs in `Profiler.takePreciseCoverage` (`'fetch'` fetches each unique script URL once in Node.js; `'disk'` lets `pwcov` read local files via `server.buildDir` / `staticDirs`). Note that inline `<script>` tags inside HTML documents are not captured without `'debugger'`.
+- **Function-Level Coverage (`detailed: false`)**: Switches V8 from block-level to function-level counters for minimum runtime overhead (lines and branches inside a called function are reported at function granularity).
+
+```ts
+withCoverageReporter({
+  rootDir: '.',
+  include: ['src/**/*.{ts,tsx}'],
+  browser: {
+    sourceMode: 'fetch', // 'debugger' (default) | 'fetch' | 'disk'
+    detailed: false, // true (default, block-level) | false (function-level)
+  },
+});
+```
+
+You can also pass `{ sourceMode: 'fetch', detailed: false }` directly to `startCoverage(page, options)` or `startContextCoverage(context, options)`.
 
 ### Stopping Server Processes Cleanly for `NODE_V8_COVERAGE`
 
@@ -107,7 +155,7 @@ NODE_V8_COVERAGE=.pwcov/v8-server \
   tsx src/server.ts
 ```
 
-The register preload listens on `SIGTERM`, `SIGINT`, `SIGHUP`, and `SIGUSR2`, defers to any application-owned signal handlers, calls `process.exit(0)` once, and ignores duplicate signals while V8 finishes flushing. If you manage your server outside Playwright's `webServer`, send `SIGTERM` and wait for the process to exit inside Playwright's `globalTeardown` (which runs before the reporter's `onEnd`).
+The register preload listens on `SIGTERM`, `SIGINT`, `SIGHUP`, and `SIGUSR2`, defers to any application-owned signal handlers, calls `process.exit(0)` once, and ignores duplicate signals while V8 finishes flushing. Set `PWCOV_REGISTER_DEBUG=1` on the server process to log preload startup, received signals (including signal listener count and whether `process.exit(0)` was called or deferred to existing listeners), and exit codes to stderr for CI troubleshooting. If you manage your server outside Playwright's `webServer`, send `SIGTERM` and wait for the process to exit inside Playwright's `globalTeardown` (which runs before the reporter's `onEnd`).
 
 ### Multiple Server Processes (e.g. Next.js + `tsx` API Server)
 

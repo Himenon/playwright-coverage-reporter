@@ -144,3 +144,20 @@ func TestSplitGlobListPreservesBraces(t *testing.T) {
 		t.Fatalf("unexpected splitGlobList result: %#v", got)
 	}
 }
+
+func TestExpandCSRStreamPathsDiscoversWorkerStreams(t *testing.T) {
+	tmp := t.TempDir()
+	base := filepath.Join(tmp, "csr-local.jsonl.gz")
+	w1 := filepath.Join(tmp, "csr-local.worker-1001.jsonl.gz")
+	w2 := filepath.Join(tmp, "csr-local.worker-1002.jsonl.gz")
+	for _, p := range []string{w2, w1} {
+		if err := os.WriteFile(p, []byte{}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := expandCSRStreamPaths([]string{base})
+	if len(got) != 3 || got[0] != base || got[1] != w1 || got[2] != w2 {
+		t.Fatalf("expected sorted base + 2 worker stream files, got %#v", got)
+	}
+}

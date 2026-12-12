@@ -1,5 +1,30 @@
 export type ReportFormat = 'html' | 'markdown' | 'json' | 'lcov' | 'cobertura';
 
+/**
+ * Strategy for resolving browser script source text and SourceMap URLs:
+ * - `'debugger'` (default): enables CDP `Debugger.enable` and calls `Debugger.getScriptSource`
+ *   (supports inline scripts and dynamic code, higher V8 runtime overhead).
+ * - `'fetch'`: skips `Debugger.enable` (`Profiler`-only) and fetches `http(s)://` script URLs
+ *   from `Profiler.takePreciseCoverage` once per unique URL in Node.js.
+ * - `'disk'`: skips both `Debugger.enable` and HTTP script fetching (`Profiler`-only),
+ *   relying on `server.buildDir` / `staticDirs` local disk `.js` + `.map` resolution in `pwcov`.
+ */
+export type ScriptSourceMode = 'debugger' | 'fetch' | 'disk';
+
+export interface BrowserCoverageOptions {
+  /**
+   * Block-level (`true`, default: statement/branch granularity) vs function-level
+   * (`false`: lower V8 execution overhead, function-granularity counts).
+   * Forwarded to CDP `Profiler.startPreciseCoverage({ callCount: true, detailed })`.
+   */
+  detailed?: boolean;
+  /**
+   * How browser script sources and `sourceMappingURL` are obtained (default: `'debugger'`).
+   * Set to `'fetch'` or `'disk'` to avoid `Debugger.enable` overhead on large DOM/JS pages.
+   */
+  sourceMode?: ScriptSourceMode;
+}
+
 export interface ServerCoverageOptions {
   /** Node.js --inspect CDP endpoint (default: 127.0.0.1) */
   cdp?: {
@@ -27,6 +52,8 @@ export interface CoverageReporterOptions {
   useDefaultExcludes?: boolean;
   /** Map URL path prefixes to local disk directories for external .map lookup (e.g. { "/assets/": "dist/assets" }) */
   staticDirs?: Record<string, string>;
+  /** Browser-side (CSR) CDP V8 coverage tuning options (`sourceMode`, `detailed`) */
+  browser?: BrowserCoverageOptions;
   /** Next.js / Node.js server-side (SSR/ISR/API) coverage options (single server or multiple servers) */
   server?: ServerCoverageOptions | ServerCoverageOptions[];
   /** Output directory for final reports (default: "./coverage") */

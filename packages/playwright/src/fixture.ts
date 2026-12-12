@@ -1,25 +1,57 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
+import { dirname, extname, join, resolve } from 'node:path';
+import { constants as zlibConstants, crc32, createDeflateRaw, type DeflateRaw } from 'node:zlib';
 import { test as base, expect } from '@playwright/test';
 import type { BrowserContext, CDPSession, Page, TestInfo } from '@playwright/test';
-import type { StreamRecord, V8ScriptCoverage } from './types.js';
-
-export type CoverageTestInfo = Pick<TestInfo, 'project'> &
-  Partial<Pick<TestInfo, 'title' | 'file'>>;
+import type {
+  BrowserCoverageOptions,
+  ScriptSourceMode,
+  StreamRecord,
+  V8ScriptCoverage,
+} from './types.js';
 
 /**
- * Opaque handle returned by `startCoverage(page)` and passed to `stopCoverage(handles, testInfo)`.
+ * Test context metadata passed to `stopCoverage(handle, testInfo)` or `contextHandle.stop(testInfo)`.
+ *
+ * You can pass Playwright's `TestInfo` directly. In worker-scoped fixtures where `TestInfo` is not
+ * available, pass `{ project: workerInfo.project, title: '...', file: import.meta.url }` so
+ * diagnostic warnings (such as 0 collected scripts) can display the test or fixture name.
+ */
+export type CoverageTestInfo = Pick<TestInfo, 'project'> & {
+  /** Optional test or worker-fixture name shown in `[pwcov]` diagnostic warnings. */
+  title?: string;
+  /** Optional test file path shown alongside `title` in `[pwcov]` diagnostic warnings. */
+  file?: string;
+};
+
+/**
+ * Per-page / per-context browser coverage options (`detailed`, `sourceMode`).
+ * Overrides reporter-level `browser` settings when explicitly provided.
+ */
+export type StartCoverageOptions = BrowserCoverageOptions;
+
+/**
+ * Opaque handle returned by `startCoverage(page, options?)` and passed to `stopCoverage(handles, testInfo)`.
  */
 export interface CoverageHandle {
   cdp: CDPSession;
   page: Page;
   scriptMeta: Map<string, { url: string; sourceMapUrl?: string }>;
+  detailed: boolean;
+  sourceMode: ScriptSourceMode;
 }
 
 /**
- * Handle returned by `startContextCoverage(context)` that tracks pages inside a custom BrowserContext.
+ * Handle returned by `startContextCoverage(context, options?)` that tracks pages inside a custom BrowserContext.
  * Prefer `await handle.newPage()` or `await handle.track(page)` so coverage is guaranteed to start
  * BEFORE `page.goto(...)` executes scripts.
  */
@@ -32,21 +64,167 @@ export interface ContextCoverageHandle {
   stop: (testInfo: CoverageTestInfo) => Promise<void>;
 }
 
+interface WorkerGzipWriter {
+  fd: number;
+  deflate: DeflateRaw;
+  writePos: number;
+  crc: number;
+  uncompressedSize: number;
+  chain: Promise<void>;
+}
+
+const GZIP_HEADER = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx']);
+
 const emittedScriptKeys = new Set<string>();
 const emittedMapKeys = new Set<string>();
+const fetchedScriptCache = new Map<
+  string,
+  { source: string; sourceHash: string; sourceMapUrl?: string }
+>();
+const workerGzipWriters = new Map<string, WorkerGzipWriter>();
 const pageCoveragePromises = new WeakMap<Page, Promise<CoverageHandle | null>>();
+let exitHookRegistered = false;
+let missingTitleHintShown = false;
 
-function getStreamPath(): string {
+function getBaseStreamPath(): string {
   return process.env.PWCOV_CSR_STREAM || resolve(process.cwd(), '.pwcov', 'csr-stream.jsonl');
 }
 
-function claimOnce(inMem: Set<string>, streamPath: string, subDir: string, key: string): boolean {
-  if (inMem.has(key)) {
+function resolveTargetStreamPath(basePath: string): string {
+  if (
+    !process.env.PWCOV_CSR_PER_WORKER_BASE ||
+    basePath !== process.env.PWCOV_CSR_PER_WORKER_BASE
+  ) {
+    return basePath;
+  }
+  if (basePath.endsWith('.jsonl.gz')) {
+    return `${basePath.slice(0, -'.jsonl.gz'.length)}.worker-${process.pid}.jsonl.gz`;
+  }
+  if (basePath.endsWith('.jsonl')) {
+    return `${basePath.slice(0, -'.jsonl'.length)}.worker-${process.pid}.jsonl`;
+  }
+  return `${basePath}.worker-${process.pid}`;
+}
+
+function ensureExitCleanup(): void {
+  if (exitHookRegistered) {
+    return;
+  }
+  exitHookRegistered = true;
+  process.once('exit', () => {
+    for (const writer of workerGzipWriters.values()) {
+      try {
+        closeSync(writer.fd);
+      } catch {
+        // Ignore already-closed descriptors on process exit.
+      }
+    }
+    workerGzipWriters.clear();
+  });
+}
+
+function getOrCreateWorkerGzipWriter(targetPath: string): WorkerGzipWriter {
+  const existing = workerGzipWriters.get(targetPath);
+  if (existing) {
+    if (existsSync(targetPath)) {
+      return existing;
+    }
+    try {
+      closeSync(existing.fd);
+    } catch {
+      // Ignore already-closed descriptor.
+    }
+    workerGzipWriters.delete(targetPath);
+  }
+
+  ensureExitCleanup();
+  mkdirSync(dirname(targetPath), { recursive: true });
+  const fd = openSync(targetPath, 'w');
+  writeSync(fd, GZIP_HEADER, 0, GZIP_HEADER.length, 0);
+
+  const deflate = createDeflateRaw();
+  const writer: WorkerGzipWriter = {
+    fd,
+    deflate,
+    writePos: GZIP_HEADER.length,
+    crc: 0,
+    uncompressedSize: 0,
+    chain: Promise.resolve(),
+  };
+
+  deflate.on('data', (chunk: Buffer) => {
+    writeSync(writer.fd, chunk, 0, chunk.length, writer.writePos);
+    writer.writePos += chunk.length;
+  });
+
+  workerGzipWriters.set(targetPath, writer);
+  return writer;
+}
+
+function appendContinuousGzipLine(targetPath: string, line: string): Promise<void> {
+  const writer = getOrCreateWorkerGzipWriter(targetPath);
+  const next = writer.chain.then(async () => {
+    const buf = Buffer.from(line, 'utf8');
+    writer.crc = crc32(buf, writer.crc);
+    writer.uncompressedSize = (writer.uncompressedSize + buf.length) >>> 0;
+    writer.deflate.write(buf);
+    await new Promise<void>((resolveFlush) => {
+      writer.deflate.flush(zlibConstants.Z_SYNC_FLUSH, () => {
+        resolveFlush();
+      });
+    });
+
+    // Write RFC 1951 empty final block (0x03 0x00) + RFC 1952 trailer (CRC32 + ISIZE) at writePos
+    // without advancing writePos, so the file on disk is always a valid single-member .gz file
+    // and subsequent records continue the same LZ77 compression window seamlessly.
+    const footer = Buffer.allocUnsafe(10);
+    footer[0] = 0x03;
+    footer[1] = 0x00;
+    footer.writeUInt32LE(writer.crc >>> 0, 2);
+    footer.writeUInt32LE(writer.uncompressedSize >>> 0, 6);
+    writeSync(writer.fd, footer, 0, footer.length, writer.writePos);
+  });
+  writer.chain = next.catch(() => {});
+  return next;
+}
+
+function resolveCoverageOptions(options?: StartCoverageOptions): {
+  detailed: boolean;
+  sourceMode: ScriptSourceMode;
+} {
+  let detailed = true;
+  if (options?.detailed !== undefined) {
+    detailed = options.detailed;
+  } else if (process.env.PWCOV_BROWSER_DETAILED !== undefined) {
+    detailed = process.env.PWCOV_BROWSER_DETAILED !== 'false';
+  }
+
+  let sourceMode: ScriptSourceMode = 'debugger';
+  const envMode = process.env.PWCOV_BROWSER_SOURCE_MODE;
+  if (options?.sourceMode) {
+    sourceMode = options.sourceMode;
+  } else if (envMode === 'debugger' || envMode === 'fetch' || envMode === 'disk') {
+    sourceMode = envMode;
+  }
+
+  return { detailed, sourceMode };
+}
+
+function claimOnce(
+  inMem: Set<string>,
+  baseStreamPath: string,
+  subDir: string,
+  key: string,
+): boolean {
+  const streamDir = dirname(baseStreamPath);
+  const memKey = `${streamDir}|${key}`;
+  if (inMem.has(memKey)) {
     return false;
   }
-  inMem.add(key);
+  inMem.add(memKey);
 
-  const markerDir = join(dirname(streamPath), subDir);
+  const markerDir = join(streamDir, subDir);
   const markerKey = createHash('sha256').update(key).digest('hex').slice(0, 24);
   const markerPath = join(markerDir, markerKey);
   try {
@@ -55,6 +233,73 @@ function claimOnce(inMem: Set<string>, streamPath: string, subDir: string, key: 
     return true;
   } catch {
     return false;
+  }
+}
+
+function extractSourceMappingURL(src: string): string | undefined {
+  const tail = src.length > 4096 ? src.slice(-4096) : src;
+  const idx = tail.lastIndexOf('sourceMappingURL=');
+  if (idx < 0) {
+    return undefined;
+  }
+  let rest = tail.slice(idx + 'sourceMappingURL='.length);
+  const nl = rest.search(/[\r\n]/);
+  if (nl >= 0) {
+    rest = rest.slice(0, nl);
+  }
+  rest = rest.replace(/\*\/\s*$/, '').trim();
+  return rest || undefined;
+}
+
+function shouldFetchScriptUrl(scriptUrl: string, pageUrl: string): boolean {
+  if (!scriptUrl.startsWith('http://') && !scriptUrl.startsWith('https://')) {
+    return false;
+  }
+  try {
+    const u = new URL(scriptUrl);
+    if (pageUrl.startsWith('http://') || pageUrl.startsWith('https://')) {
+      const p = new URL(pageUrl);
+      if (u.origin === p.origin && u.pathname === p.pathname) {
+        return false;
+      }
+    }
+    const ext = extname(u.pathname).toLowerCase();
+    if (ext === '.html' || ext === '.htm') {
+      return false;
+    }
+    if (SCRIPT_EXTENSIONS.has(ext) || u.pathname.startsWith('/@')) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function fetchExternalScript(
+  scriptUrl: string,
+): Promise<{ source: string; sourceMapUrl?: string } | undefined> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(scriptUrl, { signal: controller.signal });
+      if (!res.ok) {
+        return undefined;
+      }
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html')) {
+        return undefined;
+      }
+      const source = await res.text();
+      const headerMap = res.headers.get('sourcemap') || res.headers.get('x-sourcemap') || undefined;
+      const sourceMapUrl = headerMap?.trim() || extractSourceMappingURL(source);
+      return { source, sourceMapUrl };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return undefined;
   }
 }
 
@@ -91,39 +336,47 @@ async function fetchExternalSourceMap(
 /**
  * Starts V8 precise coverage collection via CDP on an arbitrary Playwright `Page`.
  * Call `stopCoverage([handle], testInfo)` BEFORE closing the page/context.
+ * Pass `{ sourceMode: 'fetch' | 'disk', detailed: false }` (or configure `browser` in `withCoverageReporter`)
+ * to skip `Debugger.enable` and/or use lightweight function-level V8 coverage.
  * Safe to call multiple times for the same page: concurrent callers await the same attachment.
  * Returns `null` on non-Chromium browsers (Firefox / WebKit).
  */
-export function startCoverage(page: Page): Promise<CoverageHandle | null> {
+export function startCoverage(
+  page: Page,
+  options?: StartCoverageOptions,
+): Promise<CoverageHandle | null> {
   const existing = pageCoveragePromises.get(page);
   if (existing) {
     return existing;
   }
+  const { detailed, sourceMode } = resolveCoverageOptions(options);
   const promise = (async (): Promise<CoverageHandle | null> => {
     try {
       const cdp = await page.context().newCDPSession(page);
       const scriptMeta = new Map<string, { url: string; sourceMapUrl?: string }>();
 
-      cdp.on(
-        'Debugger.scriptParsed',
-        (event: { scriptId: string; url?: string; sourceMapURL?: string }) => {
-          if (event.url) {
-            scriptMeta.set(event.scriptId, {
-              url: event.url,
-              sourceMapUrl: event.sourceMapURL || undefined,
-            });
-          }
-        },
-      );
+      if (sourceMode === 'debugger') {
+        cdp.on(
+          'Debugger.scriptParsed',
+          (event: { scriptId: string; url?: string; sourceMapURL?: string }) => {
+            if (event.url) {
+              scriptMeta.set(event.scriptId, {
+                url: event.url,
+                sourceMapUrl: event.sourceMapURL || undefined,
+              });
+            }
+          },
+        );
+        await cdp.send('Debugger.enable');
+      }
 
-      await cdp.send('Debugger.enable');
       await cdp.send('Profiler.enable');
       await cdp.send('Profiler.startPreciseCoverage', {
         callCount: true,
-        detailed: true,
+        detailed,
       });
 
-      return { cdp, page, scriptMeta };
+      return { cdp, page, scriptMeta, detailed, sourceMode };
     } catch {
       pageCoveragePromises.delete(page);
       // Non-Chromium browsers (Firefox / WebKit) do not support CDP V8 coverage.
@@ -136,9 +389,10 @@ export function startCoverage(page: Page): Promise<CoverageHandle | null> {
 
 async function collectFromSession(
   tracked: CoverageHandle,
-  streamPath: string,
+  baseStreamPath: string,
 ): Promise<{ scripts: V8ScriptCoverage[]; ok: boolean }> {
   try {
+    const pageUrl = tracked.page.url();
     const { result } = (await tracked.cdp.send('Profiler.takePreciseCoverage')) as {
       result: V8ScriptCoverage[];
     };
@@ -156,30 +410,71 @@ async function collectFromSession(
       ) {
         continue;
       }
-      const meta = tracked.scriptMeta.get(sc.scriptId);
+
       let source: string | undefined;
       let sourceHash: string | undefined;
-      try {
-        const res = (await tracked.cdp.send('Debugger.getScriptSource', {
-          scriptId: sc.scriptId,
-        })) as { scriptSource?: string };
-        if (res.scriptSource) {
-          sourceHash = createHash('sha256').update(res.scriptSource).digest('hex').slice(0, 16);
-          if (
-            claimOnce(emittedScriptKeys, streamPath, '.source-markers', `${sc.url}|${sourceHash}`)
-          ) {
-            source = res.scriptSource;
+      let mapUrl: string | undefined;
+
+      if (tracked.sourceMode === 'debugger') {
+        const meta = tracked.scriptMeta.get(sc.scriptId);
+        mapUrl = meta?.sourceMapUrl;
+        try {
+          const res = (await tracked.cdp.send('Debugger.getScriptSource', {
+            scriptId: sc.scriptId,
+          })) as { scriptSource?: string };
+          if (res.scriptSource) {
+            sourceHash = createHash('sha256').update(res.scriptSource).digest('hex').slice(0, 16);
+            if (!mapUrl) {
+              mapUrl = extractSourceMappingURL(res.scriptSource);
+            }
+            if (
+              claimOnce(
+                emittedScriptKeys,
+                baseStreamPath,
+                '.source-markers',
+                `${sc.url}|${sourceHash}`,
+              )
+            ) {
+              source = res.scriptSource;
+            }
+          }
+        } catch {
+          // Script source may be resolved from local disk by the Go engine.
+        }
+      } else if (tracked.sourceMode === 'fetch' && shouldFetchScriptUrl(sc.url, pageUrl)) {
+        let entry = fetchedScriptCache.get(sc.url);
+        if (!entry) {
+          const fetched = await fetchExternalScript(sc.url);
+          if (fetched) {
+            const hash = createHash('sha256').update(fetched.source).digest('hex').slice(0, 16);
+            entry = {
+              source: fetched.source,
+              sourceHash: hash,
+              sourceMapUrl: fetched.sourceMapUrl,
+            };
+            fetchedScriptCache.set(sc.url, entry);
           }
         }
-      } catch {
-        // Script source may be resolved from local disk by the Go engine.
+        if (entry) {
+          sourceHash = entry.sourceHash;
+          mapUrl = entry.sourceMapUrl;
+          if (
+            claimOnce(
+              emittedScriptKeys,
+              baseStreamPath,
+              '.source-markers',
+              `${sc.url}|${sourceHash}`,
+            )
+          ) {
+            source = entry.source;
+          }
+        }
       }
 
       let sourceMapRaw: string | undefined;
-      const mapUrl = meta?.sourceMapUrl;
       if (mapUrl && !mapUrl.startsWith('data:')) {
         const mapKey = `${sc.url}|${sourceHash ?? ''}|${mapUrl}`;
-        if (claimOnce(emittedMapKeys, streamPath, '.map-markers', mapKey)) {
+        if (claimOnce(emittedMapKeys, baseStreamPath, '.map-markers', mapKey)) {
           sourceMapRaw = await fetchExternalSourceMap(sc.url, mapUrl);
         }
       }
@@ -242,9 +537,17 @@ function formatTestContext(testInfo: CoverageTestInfo): string {
   return parts.length > 0 ? ` in test ${parts.join(' ')}` : '';
 }
 
+function formatMissingTitleHint(testInfo: CoverageTestInfo): string {
+  if (testInfo.title || missingTitleHintShown) {
+    return '';
+  }
+  missingTitleHintShown = true;
+  return ' Pass `title` (and optionally `file`) in `testInfo` to display the test name.';
+}
+
 /**
- * Stops CDP V8 coverage on one or more `CoverageHandle`s and appends the collected
- * records to the CSR JSONL (or `.jsonl.gz`) stream for `pwcov finalize`.
+ * Stops CDP V8 coverage on one or more `CoverageHandle`s and writes the collected
+ * records to the per-worker CSR JSONL (or continuous `.jsonl.gz`) stream for `pwcov finalize`.
  * Must be called BEFORE `context.close()` / `page.close()`.
  */
 export async function stopCoverage(
@@ -257,17 +560,17 @@ export async function stopCoverage(
     return;
   }
 
-  const streamPath = getStreamPath();
+  const baseStreamPath = getBaseStreamPath();
   const scripts: V8ScriptCoverage[] = [];
   let succeededPages = 0;
   for (const h of valid) {
     const pageUrl = h.page.url();
-    const { scripts: collected, ok } = await collectFromSession(h, streamPath);
+    const { scripts: collected, ok } = await collectFromSession(h, baseStreamPath);
     if (ok) {
       succeededPages++;
       if (collected.length === 0 && shouldWarnZeroScripts(pageUrl, testInfo)) {
         console.warn(
-          `[pwcov] Collected 0 scripts from page (${pageUrl})${formatTestContext(testInfo)}. Coverage may have attached after navigation started; use \`await handle.newPage()\` or \`await startCoverage(page)\` before \`page.goto()\`.`,
+          `[pwcov] Collected 0 scripts from page (${pageUrl})${formatTestContext(testInfo)}. Coverage may have attached after navigation started; use \`await handle.newPage()\` or \`await startCoverage(page)\` before \`page.goto()\`.${formatMissingTitleHint(testInfo)}`,
         );
       }
     }
@@ -276,7 +579,7 @@ export async function stopCoverage(
 
   if (succeededPages < valid.length) {
     console.warn(
-      `[pwcov] Collected coverage from ${succeededPages}/${valid.length} tracked page(s)${formatTestContext(testInfo)}. Ensure stopCoverage() is called BEFORE context.close()/page.close().`,
+      `[pwcov] Collected coverage from ${succeededPages}/${valid.length} tracked page(s)${formatTestContext(testInfo)}. Ensure stopCoverage() is called BEFORE context.close()/page.close().${formatMissingTitleHint(testInfo)}`,
     );
   }
 
@@ -286,12 +589,13 @@ export async function stopCoverage(
       env: 'csr',
       scripts,
     };
-    mkdirSync(dirname(streamPath), { recursive: true });
+    const targetPath = resolveTargetStreamPath(baseStreamPath);
     const line = JSON.stringify(record) + '\n';
-    if (streamPath.endsWith('.gz')) {
-      appendFileSync(streamPath, gzipSync(line));
+    if (targetPath.endsWith('.gz')) {
+      await appendContinuousGzipLine(targetPath, line);
     } else {
-      appendFileSync(streamPath, line, 'utf8');
+      mkdirSync(dirname(targetPath), { recursive: true });
+      appendFileSync(targetPath, line, 'utf8');
     }
   }
 }
@@ -303,12 +607,13 @@ export async function stopCoverage(
  */
 export async function startContextCoverage(
   context: BrowserContext,
+  options?: StartCoverageOptions,
 ): Promise<ContextCoverageHandle> {
   const handles = new Set<CoverageHandle>();
   const pendingAttaches: Array<Promise<void>> = [];
 
   const track = async (page: Page): Promise<CoverageHandle | null> => {
-    const h = await startCoverage(page);
+    const h = await startCoverage(page, options);
     if (h) handles.add(h);
     return h;
   };
