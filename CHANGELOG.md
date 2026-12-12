@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.4.0...@himenon/playwright-coverage-reporter-v0.5.0) (2026-12-12)
+
+
+### Features
+
+* add PWCOV_REGISTER_FORCE_EXIT=1 option to register preload ([a3d5139](https://github.com/Himenon/playwright-coverage-reporter/commit/a3d5139af1126cc4131b6e57279b2a60a9e0849b))
+
 ## [0.4.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.3.0...@himenon/playwright-coverage-reporter-v0.4.0) (2026-12-12)
 
 
