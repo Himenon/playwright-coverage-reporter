@@ -199,7 +199,7 @@ Next.js（Webpack / Turbopack）が出力する SourceMap 内の `sources` パ�
 - 分岐（三項演算子 `? :`・論理演算子 `||` / `&&` / `??`）の列範囲は式前後の空白・区切り記号を除いた半開区間 `[StartCol, EndCol)` として扱い、未実行分岐直後の空白トークンによる誤加算を防ぐ。
 - ブラウザ側 CSR ストリームは Playwright ワーカープロセスごとに 1 本の連続 gzip ストリーム（`csr-<tag>.worker-<pid>.jsonl.gz`、レコード間で LZ77 辞書を共有しつつ各レコード flush 時点で有効な RFC 1952 フッタを維持）として書き出して大規模 Shard のディスク消費を抑える。`pwcov finalize` の `--csr-stream` は繰り返し指定と `.worker-*` ファイルの自動展開に対応し、`IngestStreamFile` は単一・連結両方の gzip / 非圧縮 `.jsonl` を自動判別して読み込む。
 - 複数サーバープロセス（例: Next.js + `tsx` API サーバー）に対応するため、`server` オプションは単体または配列（`ServerCoverageOptions | ServerCoverageOptions[]`）を受け取り、CLI では `--v8-dir`（`label=dir` 形式対応）・`--build-dir`・`--ssr-stream`・`--skip-pid-file` を繰り返し指定できる。
-- `NODE_V8_COVERAGE` の安全な書き出し補助として `@himenon/playwright-coverage-reporter/register`（`SIGTERM`/`SIGINT`/`SIGHUP`/`SIGUSR2` 時に他リスナーが無ければ `process.exit(0)` を1回だけ呼ぶ preload）を提供する。`PWCOV_REGISTER_DEBUG=1` 設定時は読み込み時・シグナル受信時（シグナル名、リスナー件数、`process.exit(0)` 呼び出しまたは他リスナーへの委譲）・終了時（終了コード）を標準エラーへ 1 行ずつ出力する。
+- `NODE_V8_COVERAGE` の安全な書き出し補助として `@himenon/playwright-coverage-reporter/register`（`SIGTERM`/`SIGINT`/`SIGHUP`/`SIGUSR2` 時に他リスナーが無ければ `process.exit(0)` を1回だけ呼ぶ preload）を提供する。`PWCOV_REGISTER_FORCE_EXIT=1` 設定時は他リスナー（`tsx --inspect` やアプリ側ハンドラ等）の有無にかかわらず最初のシグナルで先頭リスナー（`prependListener`）として `process.exit(0)` を呼びカバレッジ書き出しを優先する。また `PWCOV_REGISTER_DEBUG=1` 設定時は読み込み時・シグナル受信時（シグナル名、リスナー件数、`process.exit(0)` 呼び出しまたは他リスナーへの委譲）・終了時（終了コード）を標準エラーへ 1 行ずつ出力する。
 - `pwcov finalize` / `pwcov merge` は `files=X (hit=Y)` や全体カバレッジ率を標準エラーへ出力し、`--verbose` 時は `unmapped` の理由別内訳と上位 URL を出力する。また `playwright test --list` など実行テスト数が 0 件の場合は `finalize` をスキップする。
 
 ---

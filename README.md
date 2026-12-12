@@ -155,7 +155,12 @@ NODE_V8_COVERAGE=.pwcov/v8-server \
   tsx src/server.ts
 ```
 
-The register preload listens on `SIGTERM`, `SIGINT`, `SIGHUP`, and `SIGUSR2`, defers to any application-owned signal handlers, calls `process.exit(0)` once, and ignores duplicate signals while V8 finishes flushing. Set `PWCOV_REGISTER_DEBUG=1` on the server process to log preload startup, received signals (including signal listener count and whether `process.exit(0)` was called or deferred to existing listeners), and exit codes to stderr for CI troubleshooting. If you manage your server outside Playwright's `webServer`, send `SIGTERM` and wait for the process to exit inside Playwright's `globalTeardown` (which runs before the reporter's `onEnd`).
+The register preload listens on `SIGTERM`, `SIGINT`, `SIGHUP`, and `SIGUSR2`, defers to any application-owned signal handlers by default, calls `process.exit(0)` once, and ignores duplicate signals while V8 finishes flushing.
+
+- **`PWCOV_REGISTER_FORCE_EXIT=1`**: Calls `process.exit(0)` immediately on the first signal even when other listeners are registered (for example, `tsx --inspect=<port>` or framework signal handlers), prioritizing `NODE_V8_COVERAGE` flushing over custom shutdown hooks in test environments.
+- **`PWCOV_REGISTER_DEBUG=1`**: Logs preload startup, received signals (including signal listener count and whether `process.exit(0)` was called or deferred to existing listeners), and exit codes to stderr for CI troubleshooting.
+
+If you manage your server outside Playwright's `webServer`, send `SIGTERM` and wait for the process to exit inside Playwright's `globalTeardown` (which runs before the reporter's `onEnd`).
 
 ### Multiple Server Processes (e.g. Next.js + `tsx` API Server)
 

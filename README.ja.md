@@ -155,7 +155,12 @@ NODE_V8_COVERAGE=.pwcov/v8-server \
   tsx src/server.ts
 ```
 
-この preload は `SIGTERM` / `SIGINT` / `SIGHUP` / `SIGUSR2` を捕捉し、アプリ独自のリスナーがなければ `process.exit(0)` を 1 回だけ呼び出し、書き出し中の重複シグナルを無視します。CI 等で終了挙動を調査したい場合は、サーバープロセスに `PWCOV_REGISTER_DEBUG=1` を設定すると、読み込み時・シグナル受信時（シグナル名、リスナー件数、`process.exit(0)` を呼んだか他リスナーへ委譲したか）・終了時（終了コード）を標準エラーへ 1 行ずつ記録します。Playwright の `webServer` 外でサーバーを起動している場合は、reporter の `onEnd` より前に実行される `globalTeardown` で `SIGTERM` を送り、終了を待ってください。
+この preload は `SIGTERM` / `SIGINT` / `SIGHUP` / `SIGUSR2` を捕捉し、既定では他のリスナーが登録されていなければ `process.exit(0)` を 1 回だけ呼び出し、書き出し中の重複シグナルを無視します。
+
+- **`PWCOV_REGISTER_FORCE_EXIT=1`**: `tsx --inspect=<port>` やアプリ側のシグナルハンドラなど他のリスナーが登録されている場合でも、最初のシグナルで先頭リスナーとして即座に `process.exit(0)` を呼び出し、テスト環境での `NODE_V8_COVERAGE` 書き出しを最優先します。
+- **`PWCOV_REGISTER_DEBUG=1`**: 読み込み時・シグナル受信時（シグナル名、リスナー件数、`process.exit(0)` を呼んだか他リスナーへ委譲したか）・終了時（終了コード）を標準エラーへ 1 行ずつ記録します。
+
+Playwright の `webServer` 外でサーバーを起動している場合は、reporter の `onEnd` より前に実行される `globalTeardown` で `SIGTERM` を送り、終了を待ってください。
 
 ### 複数サーバープロセス（例: Next.js + `tsx` API サーバー）の同時計測
 

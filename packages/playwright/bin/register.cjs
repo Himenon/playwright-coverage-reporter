@@ -7,13 +7,18 @@
  *   NODE_V8_COVERAGE=.pwcov/v8-server node --require @himenon/playwright-coverage-reporter/register server.js
  *   NODE_V8_COVERAGE=.pwcov/v8-server NODE_OPTIONS="--require @himenon/playwright-coverage-reporter/register" tsx server.ts
  *
- * Set `PWCOV_REGISTER_DEBUG=1` to log load, signal reception (signal name, listener count,
- * and whether `process.exit(0)` was called or deferred to other listeners), and process exit
- * code to stderr (one line per event) for troubleshooting CI server shutdowns.
+ * Environment variables:
+ * - `PWCOV_REGISTER_FORCE_EXIT=1`: Calls `process.exit(0)` immediately on the first signal
+ *   regardless of whether other signal listeners (e.g. `tsx --inspect` or app handlers) are
+ *   registered, prioritizing `NODE_V8_COVERAGE` flush in test environments.
+ * - `PWCOV_REGISTER_DEBUG=1`: Logs preload load, signal reception (signal name, listener count,
+ *   and action taken), and exit code to stderr (one line per event).
  */
 const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGUSR2'];
 const rawDebug = process.env.PWCOV_REGISTER_DEBUG;
 const debug = Boolean(rawDebug && rawDebug !== '0' && rawDebug !== 'false');
+const rawForceExit = process.env.PWCOV_REGISTER_FORCE_EXIT;
+const forceExit = Boolean(rawForceExit && rawForceExit !== '0' && rawForceExit !== 'false');
 let exiting = false;
 
 function logDebug(message) {
@@ -24,7 +29,7 @@ function logDebug(message) {
 }
 
 logDebug(
-  `loaded pid=${process.pid} ppid=${process.ppid} argv=${JSON.stringify(process.argv)} NODE_V8_COVERAGE=${process.env.NODE_V8_COVERAGE || ''}`,
+  `loaded pid=${process.pid} ppid=${process.ppid} forceExit=${forceExit} argv=${JSON.stringify(process.argv)} NODE_V8_COVERAGE=${process.env.NODE_V8_COVERAGE || ''}`,
 );
 
 if (debug) {
@@ -34,7 +39,7 @@ if (debug) {
 }
 
 for (const sig of SIGNALS) {
-  process.on(sig, () => {
+  const handler = () => {
     const listeners = process.listenerCount(sig);
     if (exiting) {
       logDebug(
@@ -42,15 +47,22 @@ for (const sig of SIGNALS) {
       );
       return;
     }
-    // Defer to application-owned signal handlers if any are registered.
-    if (listeners > 1) {
+    // Defer to application/runtime signal handlers unless PWCOV_REGISTER_FORCE_EXIT=1 is set.
+    if (!forceExit && listeners > 1) {
       logDebug(
         `signal ${sig} pid=${process.pid} listeners=${listeners} action=deferred (other listeners registered; process.exit(0) not called)`,
       );
       return;
     }
     exiting = true;
-    logDebug(`signal ${sig} pid=${process.pid} listeners=${listeners} action=exit(0)`);
+    const suffix = forceExit && listeners > 1 ? ' (PWCOV_REGISTER_FORCE_EXIT)' : '';
+    logDebug(`signal ${sig} pid=${process.pid} listeners=${listeners} action=exit(0)${suffix}`);
     process.exit(0);
-  });
+  };
+
+  if (forceExit && typeof process.prependListener === 'function') {
+    process.prependListener(sig, handler);
+  } else {
+    process.on(sig, handler);
+  }
 }
