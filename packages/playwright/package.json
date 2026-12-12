@@ -1,6 +1,6 @@
 {
   "name": "@himenon/playwright-coverage-reporter",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "High-speed Playwright E2E coverage reporter (CDP CSR + Next.js SSR/ISR + Sharding) powered by a native Go core engine",
   "keywords": [
     "cdp",
