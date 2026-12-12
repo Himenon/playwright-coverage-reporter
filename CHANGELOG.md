@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.2.1...@himenon/playwright-coverage-reporter-v0.2.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* resolve HTTP sourcemap relative paths, single-line ternary branch ranges, and late-attach warnings ([1305f4a](https://github.com/Himenon/playwright-coverage-reporter/commit/1305f4a1612f5b9f0d10133ccb42d8c64b16c533))
+
 ## [0.2.1](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.2.0...@himenon/playwright-coverage-reporter-v0.2.1) (2026-12-12)
 
 
