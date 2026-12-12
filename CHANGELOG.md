@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.3.0...@himenon/playwright-coverage-reporter-v0.4.0) (2026-12-12)
+
+
+### Features
+
+* address v0.3.0 feedback (uncalled fn lines, register debug & exclusion, lightweight browser mode, per-worker gzip streams, docs) ([47d8201](https://github.com/Himenon/playwright-coverage-reporter/commit/47d820121f2f683575623ab96bc3dc7b3daa69aa))
+
 ## [0.3.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.2.2...@himenon/playwright-coverage-reporter-v0.3.0) (2026-12-12)
 
 
