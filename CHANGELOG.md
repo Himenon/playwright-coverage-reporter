@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.7.0...@himenon/playwright-coverage-reporter-v0.7.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* match V8 functions to source functions by position ([df2d1fe](https://github.com/Himenon/playwright-coverage-reporter/commit/df2d1fefa8dd58861be710894dd2798a0c857366))
+
 ## [0.7.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.6.0...@himenon/playwright-coverage-reporter-v0.7.0) (2026-12-14)
 
 
