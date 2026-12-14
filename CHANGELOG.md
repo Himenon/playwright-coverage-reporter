@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.5.0...@himenon/playwright-coverage-reporter-v0.6.0) (2026-12-14)
+
+
+### Features
+
+* add per-test coverage map (SQLite) and query commands ([e4feb7b](https://github.com/Himenon/playwright-coverage-reporter/commit/e4feb7b79f190618e7e9eed5a738617fbec83060))
+
+
+### Code Refactoring
+
+* resolve oxlint warnings in per-test recording ([ac441e9](https://github.com/Himenon/playwright-coverage-reporter/commit/ac441e9077101832b786c317d5015632bf650719))
+
 ## [0.5.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.4.0...@himenon/playwright-coverage-reporter-v0.5.0) (2026-12-12)
 
 
