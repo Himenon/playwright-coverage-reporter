@@ -84,6 +84,8 @@ pwcov merge \
   --threshold-lines 70
 ```
 
+Create every shard's `.cov.gz` with the same `@himenon/playwright-coverage-reporter` version. `pwcov merge` and `pwcov db build` refuse a `.cov.gz` written by another version, because the way functions and lines are counted can change between versions.
+
 ### `pwcov version`
 
 Prints the binary version.

@@ -81,6 +81,8 @@ pnpm exec pwcov merge \
   --github-summary
 ```
 
+Create every shard's `.cov.gz` with the same `@himenon/playwright-coverage-reporter` version. `pwcov merge` and `pwcov db build` refuse a `.cov.gz` written by another version, because the way functions and lines are counted can change between versions.
+
 ### 4. Per-Test Recording (`perTest`)
 
 With `perTest` set, the fixture records, for each test case, its identity (spec location, title hierarchy, tags, annotations), the paths the main frame navigated to, and the method and path of fetch / XHR requests; the reporter records the final result of each test case. `pwcov db build` builds the coverage map (SQLite) from these records. Without `perTest`, the fixture and the reporter record none of them.

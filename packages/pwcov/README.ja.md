@@ -84,6 +84,8 @@ pwcov merge \
   --threshold-lines 70
 ```
 
+各 Shard の `.cov.gz` は、同じバージョンの `@himenon/playwright-coverage-reporter` で作ってください。`pwcov merge` と `pwcov db build` は、異なるバージョンの `.cov.gz` を読み込まず失敗します（関数と行の数え方がバージョンで変わることがあるためです）。
+
 ### `pwcov version`
 
 バイナリのバージョンを表示します。

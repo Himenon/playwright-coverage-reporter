@@ -630,6 +630,11 @@ type ProjectStats struct {
 	LineHitsProjected          int
 	FunctionHitsProjected      int
 	SSRLineHitsProjected       int
+	// FunctionsUnmatched counts V8 functions in scanned source files that matched no function found
+	// by the source scanner (bundler module wrappers, export getters, or functions the scanner missed).
+	FunctionsUnmatched int
+	// FunctionsUnmatchedExecuted counts the FunctionsUnmatched entries that ran at least once.
+	FunctionsUnmatchedExecuted int
 }
 
 func hasPositiveCount(pc model.ProjectCounts) bool {
@@ -713,8 +718,14 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		startLine int
 		startCol  int
 		endLine   int
-		counts    model.ProjectCounts
-		testHits  []model.TestHit
+		// endOtherSource is true when the function's end maps to a different source file than its
+		// start: a bundler wrapper (a module factory) rather than one function of the source.
+		endOtherSource bool
+		// endUnknown is true when the function's end has no mapping, so only its start is known.
+		endUnknown bool
+		chunkKey   string
+		counts     model.ProjectCounts
+		testHits   []model.TestHit
 	}
 
 	jobs := make(chan *merger.MergedChunk, len(chunks))
@@ -804,6 +815,7 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 								startLine: sl,
 								startCol:  sc,
 								endLine:   el,
+								chunkKey:  chunk.Key,
 								counts:    fn.Counts,
 								testHits:  fn.TestHits,
 							})
@@ -927,18 +939,28 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 						continue
 					}
 					endLine := origLine
+					endOtherSource := false
+					endUnknown := true
 					endGenLine, endGenCol := oi.PositionFor(max(fn.StartOffset, fn.EndOffset-1))
-					if endSrc, eLine, _, eOK := sm.OriginalPositionFor(endGenLine, endGenCol); eOK && endSrc == origSrc && eLine >= origLine {
-						endLine = eLine
+					if endSrc, eLine, _, eOK := sm.OriginalPositionFor(endGenLine, endGenCol); eOK {
+						endUnknown = false
+						if endSrc != origSrc {
+							endOtherSource = true
+						} else if eLine >= origLine {
+							endLine = eLine
+						}
 					}
 					localFuncs = append(localFuncs, funcHit{
-						path:      normPath,
-						name:      fn.FunctionName,
-						startLine: origLine,
-						startCol:  origCol,
-						endLine:   endLine,
-						counts:    fn.Counts,
-						testHits:  fn.TestHits,
+						path:           normPath,
+						name:           fn.FunctionName,
+						startLine:      origLine,
+						startCol:       origCol,
+						endLine:        endLine,
+						endOtherSource: endOtherSource,
+						endUnknown:     endUnknown,
+						chunkKey:       chunk.Key,
+						counts:         fn.Counts,
+						testHits:       fn.TestHits,
 					})
 				}
 			}
@@ -1018,10 +1040,27 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		return fc
 	}
 
-	// 1. Project V8 FunctionCoverage directly onto fc.Functions FIRST so declaration lines
-	// of standalone functions/methods use the function's own execution count (preventing
-	// module-level `export` / esbuild `__name(fn, "fn")` boilerplate from marking uncalled
-	// function declaration lines as covered).
+	// 1. Project V8 FunctionCoverage onto fc.Functions FIRST so declaration lines of standalone
+	// functions/methods use the function's own execution count (preventing module-level
+	// `export` / esbuild `__name(fn, "fn")` boilerplate from marking uncalled function declaration
+	// lines as covered).
+	//
+	// For a scanned source file, the functions found by the scanner are the denominator: each V8
+	// function is matched to one of them by position (bundlers rename functions, so names are not
+	// compared), and a V8 function matching none of them (a bundler's module wrapper, an export
+	// getter) is not counted. A compiler may emit several V8 functions for one source function in a
+	// chunk (a wrapper and the original body): within a chunk the largest count is used, and copies of
+	// the function in other chunks add up.
+	type functionMatchKey struct {
+		path     string
+		fnIdx    int
+		chunkKey string
+	}
+	type functionMatch struct {
+		counts   model.ProjectCounts
+		testHits []model.TestHit
+	}
+	matches := make(map[functionMatchKey]*functionMatch)
 	for _, fh := range allFuncs {
 		fc := resolveFileCoverage(fh.path)
 		if fc == nil {
@@ -1031,45 +1070,46 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 			ir.RegisterPlaywrightProject(proj)
 		}
 
-		matched := false
-		hasInlineOnSameLine := false
-		for i := range fc.Functions {
-			fn := &fc.Functions[i]
-			if fn.StartLine == fh.startLine && !fn.DeclLine {
-				hasInlineOnSameLine = true
+		if fc.SourceHash == "" {
+			projectUnscannedFunction(fc, fh.name, fh.startLine, fh.startCol, fh.endLine, fh.counts, fh.testHits)
+			if hasPositiveCount(fh.counts) {
+				stats.FunctionHitsProjected++
 			}
-			if fn.StartLine == fh.startLine && (fn.Name == fh.name || fn.Name == "<anonymous>" || fn.Name == "<arrow>" || fh.name == "<anonymous>") {
-				if fn.Name == "<anonymous>" || fn.Name == "<arrow>" {
-					if fh.name != "" && fh.name != "<anonymous>" {
-						fn.Name = fh.name
-					}
-				}
-				if fn.Counts == nil {
-					fn.Counts = model.ProjectCounts{}
-				}
-				fn.Counts.Merge(fh.counts)
-				if len(fh.testHits) > 0 {
-					fn.TestHits = model.MergeTestHits(fn.TestHits, fh.testHits)
-				}
-				matched = true
-				break
+			continue
+		}
+
+		fnIdx, ok := matchScannedFunction(fc.Functions, v8FunctionPosition{
+			startLine:      fh.startLine,
+			endLine:        fh.endLine,
+			endUnknown:     fh.endUnknown,
+			endOtherSource: fh.endOtherSource,
+		})
+		if !ok {
+			stats.FunctionsUnmatched++
+			if hasPositiveCount(fh.counts) {
+				stats.FunctionsUnmatchedExecuted++
 			}
+			continue
 		}
-		if !matched {
-			counts := model.ProjectCounts{}
-			counts.Merge(fh.counts)
-			isNamedDecl := fh.name != "" && fh.name != "<anonymous>" && fh.name != "<arrow>" && !hasInlineOnSameLine && fh.startCol <= 24
-			fc.Functions = append(fc.Functions, model.FunctionCoverage{
-				Name:      fh.name,
-				StartLine: fh.startLine,
-				StartCol:  fh.startCol,
-				EndLine:   fh.endLine,
-				DeclLine:  isNamedDecl,
-				Counts:    counts,
-				TestHits:  model.MergeTestHits(nil, fh.testHits),
-			})
+		key := functionMatchKey{path: fh.path, fnIdx: fnIdx, chunkKey: fh.chunkKey}
+		m := matches[key]
+		if m == nil {
+			m = &functionMatch{counts: model.ProjectCounts{}}
+			matches[key] = m
 		}
-		if hasPositiveCount(fh.counts) {
+		mergeMaxCounts(m.counts, fh.counts)
+		m.testHits = model.MergeTestHits(m.testHits, fh.testHits)
+	}
+	for key, m := range matches {
+		fn := &ir.Files[key.path].Functions[key.fnIdx]
+		if fn.Counts == nil {
+			fn.Counts = model.ProjectCounts{}
+		}
+		fn.Counts.Merge(m.counts)
+		if len(m.testHits) > 0 {
+			fn.TestHits = model.MergeTestHits(fn.TestHits, m.testHits)
+		}
+		if hasPositiveCount(m.counts) {
 			stats.FunctionHitsProjected++
 		}
 	}

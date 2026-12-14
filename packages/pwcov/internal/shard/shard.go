@@ -67,6 +67,9 @@ func ReadIR(path string) (*model.CoverageIR, error) {
 		}
 	}
 
+	if ir.SchemaVersion != model.SchemaVersion {
+		return nil, fmt.Errorf("IR schema version %d is not supported by this pwcov (version %d): every shard must be written by the same @himenon/playwright-coverage-reporter version, so re-run the tests that wrote it", ir.SchemaVersion, model.SchemaVersion)
+	}
 	if ir.Files == nil {
 		ir.Files = make(map[string]*model.FileCoverage)
 	}

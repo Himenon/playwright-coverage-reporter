@@ -6,7 +6,11 @@ import (
 )
 
 // SchemaVersion is the current Normalized Coverage IR schema version.
-const SchemaVersion = 1
+//
+// Version 2: V8 functions are matched to the functions found by the source scanner by position,
+// and the lines between a function's first line and its `=>` / body `{` are not executable lines.
+// Function and line coordinates differ from version 1, so the two versions are never merged.
+const SchemaVersion = 2
 
 // RuntimeEnv identifies where JavaScript execution occurred.
 type RuntimeEnv string
@@ -112,6 +116,16 @@ type FunctionCoverage struct {
 	// TestHits lists the test cases that executed this function (indexes into CoverageIR.Tests,
 	// sorted by index). It is only recorded when per-test recording is enabled.
 	TestHits []TestHit `json:"testHits,omitempty"`
+
+	// The fields below are set by the source scanner and used only while V8 functions are
+	// matched to source functions by position (they are not written to the IR).
+
+	// HeadEndLine is the last line of the declaration head: the line holding `=>` or the body `{`.
+	// Lines after StartLine up to HeadEndLine hold only parameters and type annotations.
+	HeadEndLine int `json:"-"`
+	// EndKnown reports whether EndLine was derived from the function's own body (the closing `}` of
+	// a block body or the end of an expression body), so a V8 function ending later is not this one.
+	EndKnown bool `json:"-"`
 }
 
 // BranchCoverage represents a single branch arm's canonical source coordinates and counts.

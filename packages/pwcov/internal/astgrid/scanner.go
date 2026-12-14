@@ -43,7 +43,7 @@ var PackageRootExcludedDirs = map[string]bool{
 
 var (
 	reFuncDecl       = regexp.MustCompile(`\bfunction\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)?\s*(?:<[^(;]*>)?\s*\(`)
-	reFuncExprAssign = regexp.MustCompile(`^(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\s*:[^=]+)?=\s*(?:async)?$`)
+	reFuncExprAssign = regexp.MustCompile(`^(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\s*:[^=]+)?\s*=\s*(?:async)?$`)
 	reArrowAssign    = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=>`)
 	reClassMethod    = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|async|override)\s+)*(?:(?:get|set)\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*[^{=]+)?\{`)
 	reArrowBare   = regexp.MustCompile(`=>`)
@@ -115,6 +115,10 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 	typeBraceDepth := 0
 	inTypeAliasExpr := false
 	inImportBlock := false
+	// Lines after a function's first line up to the line holding `=>` / the body `{` (a declaration
+	// head spanning lines). They hold parameter names and type annotations, which never run.
+	headStartIdx, headEndIdx := -1, -1
+	headBodyOnEnd := false
 
 	for idx, rawLine := range cleanedLines {
 		lineNum := idx + 1
@@ -125,6 +129,16 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 		origTrimmed := ""
 		if idx < len(rawLines) {
 			origTrimmed = strings.TrimSpace(rawLines[idx])
+		}
+
+		if idx > headStartIdx && idx <= headEndIdx {
+			// A parameter default value (`limit = 10,`) runs when the function is called, and so does
+			// body code written on the head's last line (`}) => value + 1`): keep those lines.
+			if !hasDefaultValue(trimmed) && (idx != headEndIdx || !headBodyOnEnd) {
+				continue
+			}
+			fc.Lines[lineNum] = model.ProjectCounts{}
+			continue
 		}
 
 		// Track multi-line import / re-export statements:
@@ -207,59 +221,14 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 			origLine = rawLines[idx]
 		}
 
-		// Detect functions & class methods.
-		if m := reFuncDecl.FindStringSubmatchIndex(rawLine); m != nil {
-			name := "<anonymous>"
-			if m[2] >= 0 && m[3] > m[2] {
-				name = rawLine[m[2]:m[3]]
+		// Detect functions & class methods, including declarations whose parameters span lines.
+		if fn, shape, found := detectFunction(cleanedLines, rawLines, idx); found {
+			fc.Functions = append(fc.Functions, fn)
+			if shape.headEndIdx > idx {
+				headStartIdx = idx
+				headEndIdx = shape.headEndIdx
+				headBodyOnEnd = shape.bodyOnHead
 			}
-			endLine := findBlockEndLine(cleanedLines, idx)
-			fc.Functions = append(fc.Functions, model.FunctionCoverage{
-				Name:      name,
-				StartLine: lineNum,
-				StartCol:  byteToUTF16Col(origLine, m[0]),
-				EndLine:   endLine,
-				EndCol:    byteToUTF16Col(rawLines[min(endLine-1, len(rawLines)-1)], len(cleanedLines[endLine-1])),
-				DeclLine:  isStandaloneFuncDeclPrefix(rawLine[:m[0]]),
-				Counts:    model.ProjectCounts{},
-			})
-		} else if m := reArrowAssign.FindStringSubmatchIndex(rawLine); m != nil {
-			name := rawLine[m[2]:m[3]]
-			endLine := findBlockEndLine(cleanedLines, idx)
-			prefix := strings.TrimSpace(rawLine[:m[0]])
-			fc.Functions = append(fc.Functions, model.FunctionCoverage{
-				Name:      name,
-				StartLine: lineNum,
-				StartCol:  byteToUTF16Col(origLine, m[0]),
-				EndLine:   endLine,
-				EndCol:    byteToUTF16Col(rawLines[min(endLine-1, len(rawLines)-1)], len(cleanedLines[endLine-1])),
-				DeclLine:  prefix == "" || prefix == "export",
-				Counts:    model.ProjectCounts{},
-			})
-		} else if m := reClassMethod.FindStringSubmatchIndex(rawLine); m != nil {
-			name := rawLine[m[2]:m[3]]
-			if !nonMethodKeywords[name] {
-				endLine := findBlockEndLine(cleanedLines, idx)
-				fc.Functions = append(fc.Functions, model.FunctionCoverage{
-					Name:      name,
-					StartLine: lineNum,
-					StartCol:  byteToUTF16Col(origLine, m[2]),
-					EndLine:   endLine,
-					EndCol:    byteToUTF16Col(rawLines[min(endLine-1, len(rawLines)-1)], len(cleanedLines[endLine-1])),
-					DeclLine:  true,
-					Counts:    model.ProjectCounts{},
-				})
-			}
-		} else if loc := reArrowBare.FindStringIndex(rawLine); loc != nil && !strings.HasPrefix(trimmed, "type ") {
-			endLine := findBlockEndLine(cleanedLines, idx)
-			fc.Functions = append(fc.Functions, model.FunctionCoverage{
-				Name:      "<arrow>",
-				StartLine: lineNum,
-				StartCol:  byteToUTF16Col(origLine, loc[0]),
-				EndLine:   endLine,
-				EndCol:    byteToUTF16Col(rawLines[min(endLine-1, len(rawLines)-1)], len(cleanedLines[endLine-1])),
-				Counts:    model.ProjectCounts{},
-			})
 		}
 
 		// Detect branches with distinct arm spans and UTF-16 column coordinates.

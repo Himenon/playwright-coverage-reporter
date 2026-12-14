@@ -112,6 +112,7 @@ export const test = base.extend<Record<string, never>, { sharedPage: Page }>({
 - **既定の除外**: `*.test.*` / `*.spec.*` / `*.stories.*`（および `node_modules` / `.next` / `.git` / `.pwcov` / パッケージ直下の `dist`・`build`・`coverage`）は、`exclude` を指定しても自動で除外されます（無効化したい場合は `useDefaultExcludes: false`）。
 - **外部ソースマップ（Next.js 以外 / Vite / 静的配信）**: `//# sourceMappingURL=...` の外部 `.map` は CSR 回収時に自動取得（チャンク単位で重複排除）され、HTTP 非公開の場合は `staticDirs: { '/assets/': 'dist/assets' }` でローカルディスクへマッピングできます。
 - **診断ログ**: `pwcov finalize` および `pwcov merge` は取り込み件数・`files=X (hit=Y)`・全体スコア（`merge`）を標準エラーへ出力し、0 件時や `server.v8CoverageDir` からの一致 0 件時に警告を出します。`verbose: true` を指定すると `unmapped` の理由別内訳と上位 URL も出力します（`failOnEmpty: true` で非ゼロ終了も可能）。
+- **関数の数え方**: Functions の母集団は、ソースの走査で見つけた関数です。V8 が報告した関数は、始まりと終わりのソース上の位置で走査の関数に対応付けます。そのため、バンドラーが関数名を短縮しても（`bulkAddLabels` → `l`）同じ関数として数えます。バンドラーがモジュールを包む関数や、export を読み出す関数は数えません。どの関数にも対応しなかった V8 の関数の件数は、`[pwcov] finalize: functions not matched to the source=N (executed=M)` として出力します。引数が複数行にまたがる宣言では、2 行目以降の引数名・型注釈だけの行と `): 型 => {` の行を Lines に数えません。
 - **実行テスト 0 件時（`playwright test --list` 等）**: `CoverageReporter` は `onTestBegin` で実際に実行されたテスト件数を数えており、`playwright test --list` やフィルタ結果 0 件など実行テストが 0 件のときは `pwcov finalize` を呼び出しません（`rootDir` やビルド成果物が存在しない環境でも `--list` が失敗しません）。
 
 ### ブラウザ側計測の実行時間への影響と軽量化設定
@@ -193,6 +194,8 @@ pnpm exec pwcov merge \
   --reports "html,markdown,json,lcov,cobertura" \
   --github-summary
 ```
+
+各 Shard の `.cov.gz` は、同じバージョンの `@himenon/playwright-coverage-reporter` で作ってください。`pwcov merge` と `pwcov db build` は、異なるバージョンの `.cov.gz` を読み込まず失敗します（関数と行の数え方がバージョンで変わることがあるためです）。
 
 ### 4. カバレッジマップ（テストケースと実装場所の対応を問い合わせる）
 

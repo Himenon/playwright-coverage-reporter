@@ -81,6 +81,8 @@ pnpm exec pwcov merge \
   --github-summary
 ```
 
+各 Shard の `.cov.gz` は、同じバージョンの `@himenon/playwright-coverage-reporter` で作ってください。`pwcov merge` と `pwcov db build` は、異なるバージョンの `.cov.gz` を読み込まず失敗します（関数と行の数え方がバージョンで変わることがあるためです）。
+
 ### 4. テストケース単位の記録（`perTest`）
 
 `perTest` を指定すると、Fixture がテストケースごとに識別情報（spec の位置・タイトルの階層・タグ・注釈）、メインフレームの遷移先のパス、fetch / XHR のメソッドとパスを記録し、Reporter がテストケースの最終の結果を記録します。`pwcov db build` がこの記録からカバレッジマップ（SQLite）を作ります。`perTest` を省略した場合、Fixture と Reporter はこれらを記録しません。

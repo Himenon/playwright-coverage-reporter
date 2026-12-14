@@ -276,7 +276,8 @@ func TestV8FunctionCoverageDoesNotMarkUncalledFunctionsCovered(t *testing.T) {
 	// Line 5:   unusedMethod() { return 'no'; }
 	// Line 6: }
 	compiledJS := "const calledArrow = (n) => n + 1;\nconst uncalledArrow = (n) => n - 1;\nclass Greeter {\n  greet() { return 'hi'; }\n  unusedMethod() { return 'no'; }\n}\n"
-	rawMap := `{"version":3,"sources":["src/fns.ts"],"mappings":"AAAA;AACA;AACA;AAEA;AACA;AACA"}`
+	// Each generated line maps to the same original line (line 4 `greet` -> line 4).
+	rawMap := `{"version":3,"sources":["src/fns.ts"],"mappings":"AAAA;AACA;AACA;AACA;AACA;AACA"}`
 
 	oi := NewOffsetIndex(compiledJS)
 	cm := merger.NewChunkMerger()

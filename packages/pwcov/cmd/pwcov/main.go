@@ -465,6 +465,16 @@ func runFinalize(args []string) error {
 		len(ir.Files),
 		hitFiles,
 	)
+	if stats.FunctionsUnmatched > 0 {
+		// V8 functions in scanned source files that match no function found in the source: bundler
+		// module wrappers and export getters (expected), or functions the source scanner missed.
+		fmt.Fprintf(
+			os.Stderr,
+			"[pwcov] finalize: functions not matched to the source=%d (executed=%d)\n",
+			stats.FunctionsUnmatched,
+			stats.FunctionsUnmatchedExecuted,
+		)
+	}
 	if len(v8DirFlags) > 0 && (v8DirScripts == 0 || stats.SSRLineHitsProjected == 0) {
 		fmt.Fprintf(
 			os.Stderr,
