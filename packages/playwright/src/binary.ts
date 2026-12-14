@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CoverageReporterOptions } from './types.js';
+import type { CoverageReporterOptions, PerTestOptions } from './types.js';
 
 export const PACKAGE_SCOPE = '@himenon';
 export const PACKAGE_BASE_NAME = 'playwright-coverage-reporter';
@@ -75,6 +75,20 @@ export interface FinalizeArgsInput {
   skipPidFilePaths?: string[];
   shard?: { current: number; total: number } | null;
   shardOutPath?: string;
+  /** Test result JSONL file written by the reporter (only used when `options.perTest` is enabled). */
+  testResultsPath?: string;
+  /** Playwright config `rootDir`: the Git commit of the test repository is read from here. */
+  testsRootDir?: string;
+}
+
+/** Returns the per-test options when `perTest` is enabled, otherwise `undefined`. */
+export function resolvePerTestOptions(
+  perTest: CoverageReporterOptions['perTest'],
+): PerTestOptions | undefined {
+  if (!perTest) {
+    return undefined;
+  }
+  return perTest === true ? {} : perTest;
 }
 
 export function normalizeServerOptions(
@@ -96,6 +110,8 @@ export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
     skipPidFilePaths,
     shard,
     shardOutPath,
+    testResultsPath,
+    testsRootDir,
   } = input;
   const args: string[] = ['finalize'];
   const servers = normalizeServerOptions(options.server);
@@ -164,6 +180,11 @@ export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
       args.push('--shard-out', shardOutPath);
     }
   } else {
+    // A non-sharded run writes no .cov.gz by default. With per-test recording the artifact is
+    // the input of `pwcov db build`, so it is written next to the reports.
+    if (shardOutPath) {
+      args.push('--shard-out', shardOutPath);
+    }
     args.push('--output-dir', options.outputDir ?? './coverage');
     if (options.reports && options.reports.length > 0) {
       args.push('--reports', options.reports.join(','));
@@ -180,6 +201,33 @@ export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
     if (options.thresholdBranches && options.thresholdBranches > 0) {
       args.push('--threshold-branches', String(options.thresholdBranches));
     }
+  }
+  const perTest = resolvePerTestOptions(options.perTest);
+  if (perTest) {
+    args.push('--per-test');
+    if (testResultsPath) {
+      args.push('--test-results', testResultsPath);
+    }
+    if (testsRootDir) {
+      args.push('--tests-root', testsRootDir);
+    }
+    for (const pattern of perTest.routes ?? []) {
+      args.push('--route-pattern', pattern);
+    }
+    for (const pattern of perTest.apiRoutes ?? []) {
+      args.push('--api-pattern', pattern);
+    }
+    // Collection settings recorded in the snapshot, so two snapshots can be checked for comparability.
+    args.push('--meta', `browser.sourceMode=${options.browser?.sourceMode ?? 'debugger'}`);
+    args.push('--meta', `browser.detailed=${String(options.browser?.detailed ?? true)}`);
+    args.push(
+      '--meta',
+      `server.cdp=${String(servers.some((srv): boolean => Boolean(srv.cdp?.port)))}`,
+    );
+    args.push(
+      '--meta',
+      `server.v8CoverageDir=${String(servers.some((srv): boolean => Boolean(srv.v8CoverageDir)))}`,
+    );
   }
   if (options.failOnEmpty) {
     args.push('--fail-on-empty');

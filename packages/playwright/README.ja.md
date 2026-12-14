@@ -81,6 +81,28 @@ pnpm exec pwcov merge \
   --github-summary
 ```
 
+### 4. テストケース単位の記録（`perTest`）
+
+`perTest` を指定すると、Fixture がテストケースごとに識別情報（spec の位置・タイトルの階層・タグ・注釈）、メインフレームの遷移先のパス、fetch / XHR のメソッドとパスを記録し、Reporter がテストケースの最終の結果を記録します。`pwcov db build` がこの記録からカバレッジマップ（SQLite）を作ります。`perTest` を省略した場合、Fixture と Reporter はこれらを記録しません。
+
+```ts
+withCoverageReporter({
+  include: ['src/**/*.{ts,tsx}'],
+  perTest: true,
+  // または詳細を指定する:
+  // perTest: {
+  //   routes: ['/items/[id]'],            // 画面のパターン（Next.js の app/ と pages/ は自動で読み取ります）
+  //   apiRoutes: ['/api/items/[id]'],     // API のパターン
+  //   origins: ['http://localhost:4000'], // use.baseURL と違うオリジンも記録する場合
+  // },
+});
+```
+
+- URL のクエリ文字列とフラグメントは記録しません。パスは `pwcov` がパターン（`/items/[id]`）へ置き換えます。
+- 記録するオリジンは `use.baseURL` のオリジンと `perTest.origins` です。どちらも未設定の場合は http(s) の全オリジンを記録します。
+- テストケースの ID は「spec ファイルの相対パス・タイトルの階層・Playwright project 名」から作るため、Shard の分け方では変わりません。
+- `startCoverage` / `stopCoverage` を直接呼ぶ場合は、`testInfo`（`titlePath` と `file` を持つ Playwright の `TestInfo`）を渡してください。`titlePath` と `file` のない呼び出しのカバレッジは、どのテストケースにも対応付けません。
+
 ## パッケージ単体の開発コマンド
 
 ```bash

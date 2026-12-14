@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -31,6 +32,13 @@ var version = "0.1.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		var exitErr *exitCodeError
+		if errors.As(err, &exitErr) {
+			if exitErr.msg != "" {
+				fmt.Fprintf(os.Stderr, "pwcov: %s\n", exitErr.msg)
+			}
+			os.Exit(exitErr.code)
+		}
 		fmt.Fprintf(os.Stderr, "pwcov error: %v\n", err)
 		os.Exit(1)
 	}
@@ -51,11 +59,17 @@ func run(args []string) error {
 		return runCollectCDP(args[1:])
 	case "merge":
 		return runMerge(args[1:])
+	case "db":
+		return runDB(args[1:])
+	case "query":
+		return runQuery(args[1:])
+	case "plan", "report":
+		return notImplementedError(args[0])
 	case "help", "--help", "-h":
 		printUsage()
 		return nil
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected: finalize, collect-cdp, merge, version)", args[0])
+		return fmt.Errorf("unknown subcommand %q (expected: finalize, collect-cdp, merge, db, query, version)", args[0])
 	}
 }
 
@@ -66,7 +80,15 @@ Usage:
   pwcov finalize    [flags]   Ingest CSR/SSR V8 coverage, resolve SourceMaps, and emit shard IR or reports
   pwcov collect-cdp [flags]   Attach to Node.js --inspect CDP, start coverage, and flush on EOF/SIGTERM
   pwcov merge       [flags]   Merge multiple .cov.gz shard IRs and generate reports (no .next required)
-  pwcov version               Print CLI version`)
+  pwcov db build    [flags]   Build the coverage map (SQLite) from .cov.gz files recorded with perTest enabled
+  pwcov db info     [flags]   Print snapshot, row counts and size of a coverage map
+  pwcov db query    [flags]   Run one read-only SELECT statement against a coverage map
+  pwcov query covers [flags]  List test cases passing through a screen, file, function, API or keyword
+  pwcov query test   [flags]  Test case -> executed files and functions, opened screens, called APIs
+  pwcov query symbol [flags]  Function -> test cases that executed it
+  pwcov version               Print CLI version
+
+Exit codes of db info / db query / query: 0 = results, 1 = failure, 2 = no match, 3 = coverage map too old to trust`)
 }
 
 func runCollectCDP(args []string) error {
@@ -250,6 +272,16 @@ func runFinalize(args []string) error {
 	thresholdLines := fs.Float64("threshold-lines", 0, "Minimum required overall line coverage percentage")
 	thresholdFuncs := fs.Float64("threshold-functions", 0, "Minimum required overall function coverage percentage")
 	thresholdBranches := fs.Float64("threshold-branches", 0, "Minimum required overall branch coverage percentage")
+	perTest := fs.Bool("per-test", false, "Record which test case executed which function, opened which screen and called which API")
+	var testResultFlags multiFlag
+	fs.Var(&testResultFlags, "test-results", "Path to the reporter's test result JSONL file (repeatable, requires --per-test)")
+	testsRoot := fs.String("tests-root", "", "Root directory of the test repository (its Git commit is recorded in the snapshot)")
+	var routePatternFlags multiFlag
+	fs.Var(&routePatternFlags, "route-pattern", "Screen route pattern such as /items/[id] (repeatable, requires --per-test)")
+	var apiPatternFlags multiFlag
+	fs.Var(&apiPatternFlags, "api-pattern", "API path pattern such as /api/items/[id] (repeatable, requires --per-test)")
+	var metaFlags multiFlag
+	fs.Var(&metaFlags, "meta", "Collection setting recorded in the snapshot as key=value (repeatable, requires --per-test)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -291,11 +323,16 @@ func runFinalize(args []string) error {
 	cm := merger.NewChunkMerger()
 	csrScripts := 0
 	ssrScripts := 0
+	// collector stays nil unless --per-test is set, so the default run ignores per-test fields.
+	var collector *v8ingest.TestCollector
+	if *perTest {
+		collector = v8ingest.NewTestCollector()
+	}
 
 	// 1. Ingest CSR V8 coverage JSONL / .jsonl.gz stream(s) from Playwright fixtures,
 	// including any per-worker continuous gzip stream files (`<base>.worker-*.jsonl.gz`).
 	for _, streamPath := range expandCSRStreamPaths(csrStreamFlags) {
-		n, err := v8ingest.IngestStreamFile(streamPath, cm)
+		n, err := v8ingest.IngestStreamFileWithTests(streamPath, cm, collector)
 		if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("ingest csr stream (%s): %w", streamPath, err)
 		}
@@ -387,6 +424,27 @@ func runFinalize(args []string) error {
 		StaticDirs:   resolvedStaticDirs,
 		HasInclude:   len(includeGlobs) > 0,
 	})
+
+	if *perTest {
+		if err := applyPerTestRecords(ir, collector, res, absRoot, perTestInput{
+			testResultPaths: testResultFlags,
+			testsRoot:       *testsRoot,
+			routePatterns:   routePatternFlags,
+			apiPatterns:     apiPatternFlags,
+			metaEntries:     metaFlags,
+			include:         includeGlobs,
+			exclude:         excludeGlobs,
+		}); err != nil {
+			return err
+		}
+		measured := 0
+		for _, tc := range ir.Tests {
+			if tc.Measured {
+				measured++
+			}
+		}
+		fmt.Fprintf(os.Stderr, "[pwcov] per-test: tests=%d (measured=%d) routeDefs=%d\n", len(ir.Tests), measured, len(ir.RouteDefs))
+	}
 
 	hitFiles := countHitFiles(ir)
 	fmt.Fprintf(

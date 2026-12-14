@@ -2,16 +2,16 @@
 
 English | [日本語](./README.ja.md)
 
-The **native Go core engine** that powers the heavy aggregation and analysis workloads of `@himenon/playwright-coverage-reporter`. It has zero external Go module dependencies (Go standard library only) and cross-compiles cleanly with `CGO_ENABLED=0` into static single binaries for all 6 target platforms.
+The **native Go core engine** that powers the heavy aggregation and analysis workloads of `@himenon/playwright-coverage-reporter`. Its only external Go module dependency is the SQLite driver `modernc.org/sqlite` (pure Go) and its indirect dependencies; it uses no cgo and cross-compiles cleanly with `CGO_ENABLED=0` into static single binaries for all 6 target platforms.
 
 ## Package Structure
 
 ```text
 packages/pwcov/
 ├── go.mod
-├── cmd/pwcov/            # CLI entrypoint (finalize / merge / version)
+├── cmd/pwcov/            # CLI entrypoint (finalize / collect-cdp / merge / db / query / version)
 └── internal/
-    ├── model/            # CoverageIR, FileCoverage, ProjectCounts, EnvCount, score calculation
+    ├── model/            # CoverageIR, FileCoverage, ProjectCounts, EnvCount, score calculation, per-test records
     ├── workspace/        # Monorepo package auto-detection (pnpm-workspace.yaml / package.json)
     ├── astgrid/          # Parallel TS/TSX/JS scanner (Lines / Functions / Branches & 0% untouched files)
     ├── merger/           # Nested V8 range flattening & per-chunk pre-merging (O(N_chunks))
@@ -19,7 +19,11 @@ packages/pwcov/
     ├── cdp/              # Pure-Go RFC 6455 WebSocket CDP client (for Node --inspect)
     ├── v8ingest/         # CSR JSONL stream ingestion & NODE_V8_COVERAGE ingestion (with PID deduplication)
     ├── shard/            # Gzip-compressed Shard IR (.cov.gz) I/O & order-independent shard merging
-    └── report/           # Interactive static HTML / Markdown / JSON / LCOV / Cobertura generators
+    ├── report/           # Interactive static HTML / Markdown / JSON / LCOV / Cobertura generators
+    ├── routes/           # URL path → screen / API pattern resolution (reads Next.js file conventions)
+    ├── covdb/            # Coverage map (SQLite): schema, build, queries, read-only SQL
+    ├── gitutil/          # Commit lookup and commit-count comparison through the git command
+    └── testutil/         # Assertion helpers for Go tests
 ```
 
 ## Build & Test
@@ -83,3 +87,67 @@ pwcov merge \
 ### `pwcov version`
 
 Prints the binary version.
+
+### `pwcov db build` / `pwcov db info` / `pwcov db query`
+
+Builds and inspects the coverage map (a single SQLite file) from `.cov.gz` files recorded with `perTest` enabled. Coverage maps built from the same inputs are byte-identical.
+
+```bash
+# Build (with --root, source files absent from every input are added as 0% files)
+pwcov db build --inputs "./all-shards/*.cov.gz" --out coverage-map.db
+
+# Show the snapshot, row counts and file size
+pwcov db info --db coverage-map.db
+
+# Read-only SQL (a single statement starting with SELECT or WITH)
+pwcov db query --db coverage-map.db --format csv \
+  --sql "SELECT test_title, spec_file, hits FROM v_function_tests WHERE function_name = 'formatPrice'"
+```
+
+### `pwcov query covers` / `pwcov query test` / `pwcov query symbol`
+
+```bash
+# Test cases that pass through a screen / file / function / API / keyword (conditions are ANDed)
+pwcov query covers --db coverage-map.db --route "/items/[id]" --format json
+pwcov query covers --db coverage-map.db --api "POST /api/items" --text "order"
+
+# Files and functions a test case executed, screens it opened, APIs it called
+pwcov query test --db coverage-map.db --test "shows item details"
+
+# Test cases that execute a function
+pwcov query symbol --db coverage-map.db --file src/lib/items.ts --symbol formatPrice
+```
+
+Shared flags: `--format json|markdown|text`, `--repo <application repository>` (puts the number of commits between the snapshot commit and HEAD into `freshness`), `--max-commits-behind <N>`.
+
+| Exit code | Meaning                                                                       |
+| :-------- | :---------------------------------------------------------------------------- |
+| 0         | Results found                                                                 |
+| 1         | Runtime failure                                                               |
+| 2         | No match                                                                      |
+| 3         | Further behind than `--max-commits-behind`, or the commits cannot be compared |
+
+`db update` / `db prune` / `db verify` / `db pull` / `query duplicates` / `query lines` / `plan` / `report` are not implemented yet; they say so and exit with code 1.
+
+## Coverage Map Schema
+
+The schema version is 1 (`PRAGMA user_version`). Column lists and the JSON output shape are in [SPEC.md, section 11](../../SPEC.md#11-カバレッジマップ).
+
+| Table                              | Purpose                                                                                    |
+| :--------------------------------- | :----------------------------------------------------------------------------------------- |
+| `snapshots`                        | What was measured and when (commits, collection settings, ingested shards, missing shards) |
+| `source_files` / `functions`       | Measured files and functions (including 0% files)                                          |
+| `tests` / `test_results`           | Test cases and their results                                                               |
+| `test_function_hits`               | Execution counts per test case × function (with `origin` and `confidence`)                 |
+| `routes` / `test_routes`           | Screen patterns and visits per test case                                                   |
+| `api_endpoints` / `test_api_calls` | API method + path patterns and calls per test case                                         |
+| `coverage_totals`                  | Per-file totals and covered counts for lines, functions and branches                       |
+| `test_search`                      | Full-text search over title hierarchy, spec path and tags (FTS5, `trigram`)                |
+
+| View                    | Content                                                 |
+| :---------------------- | :------------------------------------------------------ |
+| `v_function_tests`      | function × test case                                    |
+| `v_route_tests`         | screen × test case                                      |
+| `v_api_tests`           | API × test case                                         |
+| `v_test_summary`        | Result and function / screen / API counts per test case |
+| `v_uncovered_functions` | Functions never executed                                |

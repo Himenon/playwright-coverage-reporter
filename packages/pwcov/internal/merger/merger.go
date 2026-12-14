@@ -73,6 +73,10 @@ type MergedFunction struct {
 	StartOffset  int
 	EndOffset    int
 	Counts       model.ProjectCounts
+	// TestHits holds per-test execution counts (sorted by test index) when the observation
+	// was tagged with a test case. It travels with the function through the single
+	// per-chunk SourceMap resolution, so per-test attribution stays O(N_chunks).
+	TestHits []model.TestHit
 }
 
 // MergedChunk holds all pre-merged V8 execution intervals for one unique compiled script chunk.
@@ -127,6 +131,12 @@ func NewChunkMerger() *ChunkMerger {
 
 // AddScript ingests one V8ScriptCoverage observation tagged with its Playwright project and RuntimeEnv.
 func (m *ChunkMerger) AddScript(playwrightProject string, env model.RuntimeEnv, sc V8ScriptCoverage) {
+	m.AddScriptForTest(playwrightProject, env, -1, sc)
+}
+
+// AddScriptForTest ingests one V8ScriptCoverage observation and, when testIndex >= 0,
+// also records which test case executed each function (function-level per-test attribution).
+func (m *ChunkMerger) AddScriptForTest(playwrightProject string, env model.RuntimeEnv, testIndex int, sc V8ScriptCoverage) {
 	if sc.URL == "" || len(sc.Functions) == 0 {
 		return
 	}
@@ -215,6 +225,9 @@ func (m *ChunkMerger) AddScript(playwrightProject string, env model.RuntimeEnv, 
 			delta.CSR = r0.Count
 		}
 		mf.Counts.Add(playwrightProject, delta)
+		if testIndex >= 0 && r0.Count > 0 {
+			mf.TestHits = append(mf.TestHits, model.TestHit{Test: testIndex, CSR: delta.CSR, SSR: delta.SSR})
+		}
 	}
 }
 
@@ -235,6 +248,7 @@ func (m *ChunkMerger) Finalize() []*MergedChunk {
 		segments := mergeObservations(acc.entries)
 		funcs := make([]MergedFunction, 0, len(acc.functions))
 		for _, mf := range acc.functions {
+			mf.TestHits = model.CompactTestHits(mf.TestHits)
 			funcs = append(funcs, *mf)
 		}
 		sort.Slice(funcs, func(i, j int) bool {

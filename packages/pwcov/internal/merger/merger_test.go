@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/model"
+	"github.com/Himenon/playwright-coverage-reporter/packages/pwcov/internal/testutil"
 )
 
 func TestFlattenScriptRangesNestedOverridesOuter(t *testing.T) {
@@ -106,4 +107,33 @@ func TestChunkMergerMergesAcrossProjectsAndEnvsConcurrently(t *testing.T) {
 	if segs[2].Counts["Desktop Chrome"].CSR != 10 || segs[2].Counts["Mobile Chrome"].SSR != 10 {
 		t.Fatalf("unexpected counts on [80,100): %+v", segs[2].Counts)
 	}
+}
+
+func TestAddScriptForTestRecordsPerTestFunctionHits(t *testing.T) {
+	t.Run("テストケースを指定して取り込んだ関数の実行回数は、テストケースごとに分かれて残る", func(t *testing.T) {
+		var cm *ChunkMerger = NewChunkMerger()
+		var script V8ScriptCoverage = V8ScriptCoverage{
+			URL:        "http://localhost/app.js",
+			SourceHash: "h1",
+			Functions: []V8Function{
+				{FunctionName: "", Ranges: []V8Range{{StartOffset: 0, EndOffset: 100, Count: 1}}},
+				{FunctionName: "save", Ranges: []V8Range{{StartOffset: 10, EndOffset: 40, Count: 2}}},
+				{FunctionName: "remove", Ranges: []V8Range{{StartOffset: 50, EndOffset: 90, Count: 0}}},
+			},
+		}
+		cm.AddScriptForTest("Desktop Chrome", model.EnvCSR, 0, script)
+		cm.AddScriptForTest("Desktop Chrome", model.EnvCSR, 1, script)
+		// テストケースを指定しない取り込み（worker 単位のフィクスチャなど）は、合計だけに加わる。
+		cm.AddScript("Desktop Chrome", model.EnvCSR, script)
+
+		var chunks []*MergedChunk = cm.Finalize()
+		var save MergedFunction = chunks[0].Functions[0]
+		var remove MergedFunction = chunks[0].Functions[1]
+
+		testutil.Equal(t, save.FunctionName, "save", "1 件目の関数の名前")
+		testutil.Equal(t, save.Counts["Desktop Chrome"].CSR, uint64(6), "save の実行回数の合計")
+		testutil.DeepEqual(t, save.TestHits, []model.TestHit{{Test: 0, CSR: 2}, {Test: 1, CSR: 2}}, "save のテストケースごとの実行回数")
+		testutil.Equal(t, remove.FunctionName, "remove", "2 件目の関数の名前")
+		testutil.Equal(t, len(remove.TestHits), 0, "一度も実行されなかった remove のテストケースごとの記録の件数")
+	})
 }

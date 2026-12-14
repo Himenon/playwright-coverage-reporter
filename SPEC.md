@@ -33,6 +33,10 @@
    - **静的 HTML レポート**: 全体・Workspace パッケージ別・Playwright Project 別・ファイルツリー・ソースコード行ハイライトを備えたインタラクティブ SPA。
    - **Markdown サマリー**: GitHub Actions Job Summary (`$GITHUB_STEP_SUMMARY`) や PR コメントにそのまま貼れるサマリー表。
    - **標準カバレッジフォーマット**: 外部ツール（Codecov, SonarQube, CI 閾値ゲート, IDE 拡張等）連携用の **JSON / LCOV / Cobertura**。
+7. **カバレッジマップ（テストケースと実装場所の対応の保存と問い合わせ）**
+   - `perTest` を有効にした計測では、テストケースごとに「実行した関数」「開いた画面（ルートのパターン）」「呼んだ API（メソッドとパスのパターン）」「実行の結果」を `.cov.gz` に記録する。
+   - `pwcov db build` が `.cov.gz` から SQLite の 1 ファイル（カバレッジマップ）を作り、`pwcov query covers / test / symbol` と読み取り専用の SQL（`pwcov db query`）で問い合わせる。詳細は [11. カバレッジマップ](#11-カバレッジマップ) を参照。
+   - `perTest` を有効にしない計測では、`.cov.gz` と各レポートの内容は `perTest` 導入前と同じである。
 
 ### 2.2 非機能要件
 
@@ -96,11 +100,11 @@ flowchart TB
 
 ### 3.2 コンポーネント役割分担
 
-| コンポーネント                              | 実装言語                               | 役割                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| :------------------------------------------ | :------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`@himenon/playwright-coverage-reporter`** | TypeScript                             | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go バイナリ実行）<br/>③ `optionalDependencies`（`@himenon/playwright-coverage-reporter-<os>-<arch>` 6 プラットフォーム）経由で Go バイナリを透過解決する `pwcov` CLI ラッパー                                                                                                             |
-| **`pwcov` (Core Engine)**                   | Go（標準ライブラリのみ・ゼロ外部依存） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成 |
-| **Report Viewer UI**                        | TypeScript (軽量 SPA / Go `embed`)     | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト）                                                                                                                                                                                                                                                                                                                                                 |
+| コンポーネント                              | 実装言語                                                                                 | 役割                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| :------------------------------------------ | :--------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@himenon/playwright-coverage-reporter`** | TypeScript                                                                               | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go バイナリ実行）<br/>③ `optionalDependencies`（`@himenon/playwright-coverage-reporter-<os>-<arch>` 6 プラットフォーム）経由で Go バイナリを透過解決する `pwcov` CLI ラッパー<br/>④ `perTest` 有効時のみ: テストケースの識別情報（spec の位置・タイトルの階層・タグ・注釈）、メインフレームの遷移先のパス、fetch / XHR のメソッドとパス、テストケースの最終の結果を Go へ渡す      |
+| **`pwcov` (Core Engine)**                   | Go（外部依存は SQLite ドライバ `modernc.org/sqlite` とその間接依存のみ。cgo は使わない） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成<br/>⑦ カバレッジマップ（SQLite）の作成と問い合わせ（`pwcov db ...` / `pwcov query ...`） |
+| **Report Viewer UI**                        | TypeScript (軽量 SPA / Go `embed`)                                                       | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト）                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ---
 
@@ -303,6 +307,66 @@ Shard 間マージおよびレポート生成の共通基盤となる中間デ�
 }
 ```
 
+### 7.1.1 テストケース単位の記録（`perTest` 有効時のみ出力する項目）
+
+`pwcov finalize --per-test` は、7.1 の IR に次の項目を足す。`--per-test` を指定しない `finalize` はどの項目も出力しない。
+
+```json
+{
+  "gitCommit": "<アプリのリポジトリのコミット>",
+  "meta": {
+    "createdAt": "2026-12-01T00:00:00Z",
+    "toolVersion": "0.6.0",
+    "testsGitCommit": "<テストのリポジトリのコミット>",
+    "include": ["src/**/*.{ts,tsx}"],
+    "exclude": [],
+    "collection": {
+      "browser.sourceMode": "debugger",
+      "browser.detailed": "true",
+      "server.cdp": "false",
+      "server.v8CoverageDir": "false"
+    }
+  },
+  "tests": [
+    {
+      "id": "9f2c1a7b3d4e5f60",
+      "file": "e2e/items.spec.ts",
+      "line": 8,
+      "column": 3,
+      "titlePath": ["商品", "詳細を表示する"],
+      "project": "Desktop Chrome",
+      "tags": ["@smoke"],
+      "annotations": [{ "type": "requirement", "description": "REQ-101" }],
+      "result": { "status": "passed", "durationMs": 1500, "retries": 0 },
+      "routes": [{ "pattern": "/items/[id]", "visits": 1 }],
+      "apiCalls": [{ "method": "GET", "pattern": "/api/items/[id]", "count": 2 }],
+      "measured": true
+    }
+  ],
+  "routeDefs": [
+    {
+      "kind": "page",
+      "pattern": "/items/[id]",
+      "sourceFile": "apps/web/src/app/items/[id]/page.tsx"
+    }
+  ],
+  "files": {
+    "apps/web/src/app/items/[id]/page.tsx": {
+      "functions": [{ "name": "ItemPage", "startLine": 1, "counts": {}, "testHits": [[0, 2, 0]] }]
+    }
+  }
+}
+```
+
+- **テストケースの ID**: `sha256("<spec ファイルの相対パス>::<タイトルの階層を " › " で連結>::<Playwright project 名>")` の先頭 8 バイトを 16 進で表した 16 文字。spec ファイルの相対パスの基準は Playwright の設定の `rootDir`。shard の分け方とテストケースの追加では変わらない。
+- **`tests`**: ID の昇順に並べる。`measured` は、ブラウザ側のカバレッジの記録がそのテストケースに 1 件以上あるとき `true`。Reporter が書くテスト結果のファイル（`--test-results`）に載るテストケース（skipped を含む）は、カバレッジの記録がなくても `tests` に入る。`result.status` は `passed` / `failed` / `flaky` / `skipped`。
+- **`testHits`**: 関数ごとの `[tests の添字, ブラウザ側の実行回数, サーバー側の実行回数]` の配列で、添字の昇順に並べる。実行回数が 0 の組は出力しない。
+- **`routes` / `apiCalls`**: URL のクエリ文字列とフラグメントは TypeScript 側で捨てる。パスは `finalize` がパターンへ置き換え、ID を含むパスは IR に残さない。置き換えの規則は 11.3 を参照。
+- **`routeDefs`**: `(kind, pattern)` の昇順に並べる。`kind` は `page`（画面）または `api`。
+- **O(N_chunks) 原則の維持**: `merger.ChunkMerger.AddScriptForTest` が V8 の関数（`ranges[0]`）ごとにテストケースの添字と実行回数を蓄積し、`sourcemap.ProjectChunks` がチャンクあたり 1 回の SourceMap 解決で関数を元ソースへ投影するときに、蓄積した組を関数と一緒に運ぶ。テストケースごとの SourceMap 解決は行わない。
+- **Shard マージ**: マージ後の `tests` は全 Shard の ID の和集合を昇順に並べたもので、各 Shard の `testHits` の添字をマージ後の添字へ振り直してから加算する。同じ ID のテストケースが複数の入力にある場合、`result.status` は `failed` > `flaky` > `passed` > `skipped` の順で強い側を採り、`durationMs` と `retries` は大きい側を採る。`meta.createdAt` は遅い側を採る。どの規則も入力の順序に依存しない。
+- **レポートへの影響**: HTML レポートの `coverage-data.json` / `coverage-data.js` には `tests` / `routeDefs` / `meta` / `testHits` を含めない。`coverage-final.json` は IR をそのまま出力するため、`perTest` 有効時はこれらの項目を含む。
+
 ### 7.2 スコア集計式
 
 任意の **Workspace Project フィルタ** $W$（全体、または `@acme/web`, `@acme/ui` 等）、**Playwright Project フィルタ** $P$（全 Project 合算、または `Desktop Chrome` 単体等）、**実行環境フィルタ** $E \subseteq \{\text{csr}, \text{ssr}\}$ に対するメトリクス $M \in \{\text{Lines}, \text{Functions}, \text{Branches}\}$ のスコアは次式で算出される。
@@ -388,6 +452,14 @@ export default defineConfig({
 
       outputDir: './coverage',
       reports: ['html', 'markdown', 'json', 'lcov', 'cobertura'],
+
+      // カバレッジマップ用のテストケース単位の記録（省略時は記録しない）
+      // true、または { routes, apiRoutes, origins } を指定する
+      perTest: {
+        routes: ['/items/[id]'], // Next.js の app/ と pages/ は自動で読み取るため、ほかのフレームワーク向け
+        apiRoutes: ['/api/items/[id]'],
+        origins: ['http://localhost:4000'], // use.baseURL と違うオリジンの API サーバーも記録する場合
+      },
     }),
   ],
   webServer: {
@@ -426,7 +498,17 @@ pwcov merge \
   --output-dir "./coverage-report" \
   --reports "html,markdown,json,lcov,cobertura" \
   --github-summary
+
+# カバレッジマップの作成と問い合わせ（perTest を有効にして計測した .cov.gz が入力）
+pwcov db build --inputs "./all-shard-artifacts/*.cov.gz" --out "./coverage-map.db"
+pwcov db info  --db "./coverage-map.db"
+pwcov query covers --db "./coverage-map.db" --route "/items/[id]" --format json
+pwcov query test   --db "./coverage-map.db" --test "詳細を表示する"
+pwcov query symbol --db "./coverage-map.db" --file "src/lib/items.ts" --symbol "formatPrice"
+pwcov db query --db "./coverage-map.db" --sql "SELECT * FROM v_uncovered_functions" --format csv
 ```
+
+`pwcov finalize` は `perTest` 用に `--per-test`、`--test-results <JSONL>`（繰り返し可）、`--tests-root <dir>`、`--route-pattern <pattern>`（繰り返し可）、`--api-pattern <pattern>`（繰り返し可）、`--meta key=value`（繰り返し可）を受け取る。Reporter は `perTest` 有効時にこれらを自動で渡し、Shard に分けない実行でも `.pwcov/shards/local.cov.gz` を出力する。
 
 ---
 
@@ -454,14 +536,18 @@ playwright-coverage-reporter/
 │   ├── build-npm-packages.sh  # 6 プラットフォーム (darwin/linux/win32 × arm64/x64) Go バイナリ npm パッケージ生成
 │   └── clean.mjs              # ビルド成果物・カバレッジ出力・Go embed 一時アセット一括削除 (`pnpm run clean`)
 └── packages/
-    ├── pwcov/                 # Go コアエンジン (go.mod, ゼロ外部依存・Go 標準ライブラリのみ)
+    ├── pwcov/                 # Go コアエンジン (go.mod, 外部依存は SQLite ドライバ modernc.org/sqlite のみ)
     │   ├── go.mod
     │   ├── cmd/
-    │   │   └── pwcov/         # Go CLI 本体 (finalize / merge / version)
+    │   │   └── pwcov/         # Go CLI 本体 (finalize / collect-cdp / merge / db / query / version)
     │   └── internal/
-    │       ├── model/         # CoverageIR, FileCoverage, ProjectCounts, EnvCount, スコア算出
+    │       ├── model/         # CoverageIR, FileCoverage, ProjectCounts, EnvCount, スコア算出, テストケース単位の記録 (TestCase / TestHit / RouteDef)
     │       ├── cdp/           # Node --inspect 用 Pure-Go RFC 6455 CDP WebSocket クライアント
-    │       ├── v8ingest/      # CSR JSONL ストリーム受信・NODE_V8_COVERAGE 読込 & PID 重複排除
+    │       ├── v8ingest/      # CSR JSONL ストリーム受信・NODE_V8_COVERAGE 読込 & PID 重複排除・テストケースの識別情報とテスト結果の取り込み
+    │       ├── routes/        # URL のパス → 画面 / API のパターンへの置き換え (Next.js のファイル規約の読み取り)
+    │       ├── covdb/         # カバレッジマップ (SQLite) のスキーマ・作成・問い合わせ・読み取り専用 SQL
+    │       ├── gitutil/       # git コマンドによるコミットの取得とコミット数の比較
+    │       ├── testutil/      # Go のテストで使う検証ヘルパー
     │       ├── merger/        # ユニークチャンク単位のネストバイト区間マージ (Project × Env ベクタ)
     │       ├── sourcemap/     # 並列 VLQ SourceMap v3 デコーダ & Next.js / Monorepo パス正規化
     │       ├── workspace/     # Monorepo パッケージ自動検出 (pnpm-workspace.yaml / package.json)
@@ -487,3 +573,173 @@ playwright-coverage-reporter/
    - Zstd 圧縮 Shard IR のシリアライズと `pwcov merge` コマンドの実装・並列 Shard 統合テスト。
 4. **Phase 4: インタラクティブ静的 HTML レポート UI の実装**
    - 全体・Monorepo パッケージ別・Playwright Project 別マトリクス・CSR/SSR 切替・コード行/分岐ハイライトを備えた Viewer UI の構築と Go バイナリへの `embed`。
+5. **Phase 5: カバレッジマップ**（各段階の内容は 11.8 を参照）
+   - 段階 1（実装済み）: テストケース単位の記録（ブラウザ側、関数単位）、画面と API の記録、`pwcov db build` / `db info` / `db query`、`pwcov query covers` / `test` / `symbol`。
+   - 段階 2 以降（未実装）: 関数の安定したキーと本体のハッシュ、`pwcov plan`、`pwcov report diff` / `delta`、アサーションの記録、`query duplicates`、`db update` / `prune` / `verify` / `pull`、行単位のビットマップ、サーバー側のテストケースへの対応付け、MCP サーバー。
+
+---
+
+## 11. カバレッジマップ
+
+テストケースと実装場所の対応を SQLite の 1 ファイルに保存し、CLI と SQL で問い合わせる。`.cov.gz` は Shard の結合用の中間ファイル、カバレッジマップは保存と問い合わせ用、と役割を分ける。`pwcov merge` の出力（HTML・LCOV など）は変えない。
+
+```
+Playwright の実行（shard ごと、perTest 有効）
+   └─ .cov.gz（テストケース単位の記録を含む中間ファイル）
+          │  pwcov db build
+          ▼
+   カバレッジマップ（SQLite の 1 ファイル）
+          ├─ pwcov query covers / test / symbol（JSON / Markdown / テキスト）
+          └─ pwcov db query（読み取り専用の SQL）
+```
+
+### 11.1 対応付けの確度
+
+| 確度 | 値          | 条件                                                                                                 |
+| :--- | :---------- | :--------------------------------------------------------------------------------------------------- |
+| 確定 | `exact`     | ブラウザ側で、テストケースの開始と終了で区切って取得した関数の実行                                   |
+| 推定 | `estimated` | サーバー側で、同じ時間帯に複数のテストケースが動いていた実行（段階 5 で実装。段階 1 では出現しない） |
+| 不明 | `unknown`   | 実行されたが、どのテストケースが実行したかを区別できない実行                                         |
+
+段階 1 では、サーバー側（`collect-cdp` と `NODE_V8_COVERAGE`）の実行と、テストケースの識別情報なしで書かれたブラウザ側の記録（worker 単位のフィクスチャで `titlePath` と `file` を渡さない `stopCoverage`）は、どのテストケースにも対応付けない。該当する関数は `functions.csr_hits` / `ssr_hits` に実行回数が入り、`query symbol` が `unattributed`（確度 `unknown`）として返す。
+
+### 11.2 スキーマ（スキーマのバージョン 1）
+
+`PRAGMA application_id` は `0x70776376`（ASCII で `pwcv`）、`PRAGMA user_version` はスキーマのバージョンを表す。バージョンが `pwcov` バイナリの読めるバージョンと違うカバレッジマップを開くと、原因と作り直しのコマンド（`pwcov db build`）を示して失敗する。
+
+| 表                               | 主な列                                                                                                                                                                             | 用途                                                                         |
+| :------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------- |
+| `meta`                           | `key`, `value`（`granularity` = `function`, `schema_version`）                                                                                                                     | カバレッジマップ全体の設定                                                   |
+| `snapshots`                      | `id`, `app_commit`, `tests_commit`, `created_at`, `tool_version`, `include_globs`, `exclude_globs`, `collection`, `shards`, `shard_total`, `missing_shards`, `is_complete`         | 何をいつ計測したか。JSON の列は文字列で持つ                                  |
+| `source_files`                   | `id`, `path`, `workspace_project`, `source_hash`, `lines_total`                                                                                                                    | 計測対象のファイルの一覧（0% のファイルを含む）                              |
+| `functions`                      | `id`, `file_id`, `name`, `start_line`, `start_col`, `end_line`, `end_col`, `csr_hits`, `ssr_hits`, `test_count`, `snapshot_id`                                                     | 関数の一覧と実行回数の合計                                                   |
+| `tests`                          | `id`, `stable_id`, `spec_file`, `line`, `column_no`, `title`, `title_path`（JSON）, `title_text`, `project`, `tags`（JSON）, `annotations`（JSON）, `measured`, `last_snapshot_id` | テストケースの一覧                                                           |
+| `test_results`                   | `test_id`, `snapshot_id`, `status`, `duration_ms`, `retries`                                                                                                                       | 実行の結果                                                                   |
+| `test_function_hits`             | `test_id`, `function_id`, `origin`（`browser` / `server`）, `hits`, `confidence`                                                                                                   | 正引き・逆引き（SQL だけで引ける粒度）                                       |
+| `routes`                         | `id`, `pattern`, `source_file`                                                                                                                                                     | 画面の一覧（どのテストケースも開いていない定義済みの画面を含む）             |
+| `test_routes`                    | `test_id`, `route_id`, `visits`                                                                                                                                                    | 画面からの検索                                                               |
+| `api_endpoints`                  | `id`, `method`, `pattern`, `source_file`                                                                                                                                           | API の一覧。どのテストケースも呼んでいない定義済みの API は `method` = `ANY` |
+| `test_api_calls`                 | `test_id`, `endpoint_id`, `calls`                                                                                                                                                  | API からの検索                                                               |
+| `coverage_totals`                | `snapshot_id`, `file_id`, `lines_total`, `lines_covered`, `functions_total`, `functions_covered`, `branches_total`, `branches_covered`                                             | ファイルごとの母数と実行済みの数                                             |
+| `test_search`（FTS5、`trigram`） | `title`（タイトルの階層）, `spec_file`, `tags`。`rowid` は `tests.id`                                                                                                              | キーワードでの検索                                                           |
+
+ビュー: `v_function_tests`（関数 × テストケース）、`v_route_tests`（画面 × テストケース）、`v_api_tests`（API × テストケース）、`v_test_summary`（テストケースごとの結果と件数）、`v_uncovered_functions`（一度も実行されていない関数）。
+
+結合の例:
+
+```sql
+-- ある関数を実行するテストケース
+SELECT test_title, spec_file, spec_line, hits, confidence
+FROM v_function_tests
+WHERE file = 'src/lib/items.ts' AND function_name = 'formatPrice'
+ORDER BY hits DESC;
+
+-- どのテストケースも開いていない画面
+SELECT r.pattern, r.source_file
+FROM routes r LEFT JOIN test_routes tr ON tr.route_id = r.id
+WHERE tr.route_id IS NULL;
+```
+
+段階 1 のスキーマに `line_hits`（行単位のビットマップ）、`assertions`、`functions` の安定したキーと本体のハッシュ、`source_files` の種別はない。追加する段階でスキーマのバージョンを上げる。
+
+### 11.3 画面と API のパターン
+
+1. TypeScript 側は、メインフレームの遷移先と fetch / XHR の URL から、オリジンとパスだけを取り出す。クエリ文字列とフラグメントは捨てる。記録するオリジンは、Playwright project の `use.baseURL` のオリジンと `perTest.origins`。どちらも未設定の場合は http(s) の全オリジンを記録する。
+2. `finalize` は、次の順でパスをパターンへ置き換える。
+   - 定義に一致するパスは、定義のパターンにする。定義は、`perTest.routes` / `perTest.apiRoutes` と、Next.js のファイル規約（Workspace Project のルート直下または `src/` 直下の `app/**/page.*`・`app/**/route.*`・`pages/**`）から読み取る。ルートグループ `(group)`、並行ルート `@slot`、インターセプトの印 `(.)` などは URL に現れない部分として取り除く。
+   - 複数の定義に一致する場合は、固定の文字列のセグメントの数が多い定義、次に `[...slug]` の数が少ない定義を優先する。
+   - どの定義にも一致しないパスは、数字だけのセグメント、UUID、数字を含む 8 文字以上の 16 進文字列、数字と英字の両方を含む 20 文字以上のセグメント（英数字・`_`・`-` で構成）を `[id]` に置き換える。
+3. `basePath` と i18n のロケール接頭辞は取り除かない。必要な場合は `perTest.routes` で接頭辞を含むパターンを渡す。
+
+### 11.4 コマンド
+
+| コマンド                                                                                                                                                                     | 内容                                                                                                                                                                                 |
+| :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pwcov db build --inputs "<glob>" --out <db> [--root <アプリのルート>] [--include] [--exclude] [--granularity function]`                                                     | `.cov.gz` を結合し、カバレッジマップを新しく作る。`--root` を渡すと、どの入力にもないソースファイルを 0% のファイルとして足す。出力先には一時ファイル `<db>.building` を経由して書く |
+| `pwcov db info --db <db> [--format json\|text]`                                                                                                                              | スナップショット、各表の行数、ファイルの容量、スナップショットごとのテストケースの件数を表示する                                                                                     |
+| `pwcov db query --db <db> --sql "<SELECT 文>" [--format json\|csv\|table]`                                                                                                   | 読み取り専用の SQL。`SELECT` または `WITH` で始まる 1 文だけを受け付け、接続は `mode=ro` と `query_only` で開く                                                                      |
+| `pwcov query covers --db <db> [--route] [--file] [--symbol] [--api] [--text] [--limit 20]`                                                                                   | 指定した画面・ファイル・関数・API・キーワードを通るテストケースの一覧。複数の条件は AND                                                                                              |
+| `pwcov query test --db <db> --test "<ID・ID の先頭 4 文字以上・タイトルまたは spec パスの一部>" [--limit 5] [--function-limit 100] [--common-threshold 0.8] [--show-common]` | テストケース → 実行したファイルと関数、開いた画面、呼んだ API                                                                                                                        |
+| `pwcov query symbol --db <db> [--file] [--symbol] [--limit 20] [--test-limit 50]`                                                                                            | 関数 → 実行したテストケース                                                                                                                                                          |
+
+`query` と `db info` に共通のフラグ: `--format json|markdown|text`（`db info` は `json|text`）、`--repo <アプリのリポジトリ>`、`--max-commits-behind <N>`。
+
+- **`--file`**: `*` または `?` を含む値は glob、`/` で終わる値はディレクトリ、ほかはパスの完全一致またはパスの末尾の一致。
+- **`--symbol`**: 関数名の完全一致で 1 件以上あれば完全一致、なければ部分一致。結果の `query.symbolMatch` に `exact` / `substring` が入る。
+- **`--route`**: パターンの完全一致、なければ値を実際のパスとして 11.3 の規則でパターンへ置き換える。
+- **`--api`**: `"POST /api/items"` または `"/api/items"`。
+- **`--text`**: 空白区切りの各語を AND で検索する。3 文字以上の語は FTS5 の `trigram` 索引、2 文字以下の語は `LIKE`。
+- **`covers` の並び順**: `specificity` の降順。`specificity` は「対象の関数ごとの `1 / その関数を実行するテストケースの件数` の合計」に、「そのテストケースの画面の訪問のうち対象の画面が占める割合」と「API の呼び出しのうち対象の API が占める割合」を足した値。
+- **`query test` の共通の関数の折りたたみ**: 計測済みのテストケースが 5 件以上あるとき、計測済みのテストケースの `--common-threshold` 以上の割合が実行する関数は一覧から外し、件数（`commonFolded`）だけを返す。
+
+### 11.5 出力と終了コード
+
+JSON の文書はバージョン（`schemaVersion` = 1）を持つ。`query` の文書は次の順で項目を持つ。
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "query covers",
+  "snapshot": {
+    "id": 1,
+    "appCommit": "...",
+    "testsCommit": "...",
+    "createdAt": "...",
+    "toolVersion": "...",
+    "granularity": "function",
+    "complete": true,
+    "shardTotal": 4,
+    "missingShards": [],
+    "include": [],
+    "exclude": []
+  },
+  "freshness": {
+    "checked": true,
+    "headCommit": "...",
+    "commitsBehind": 3,
+    "stale": false,
+    "warnings": ["..."]
+  },
+  "query": { "route": "/items/[id]" },
+  "summary": { "tests": 1, "routes": ["/items/[id]"], "assertions": "not-recorded" },
+  "total": 1,
+  "limit": 20,
+  "truncated": false,
+  "results": []
+}
+```
+
+- `snapshot` と `freshness` は `results` より前に置く。`--repo` を渡すと `freshness.checked` が `true` になり、スナップショットのコミットから `--repo` の HEAD までのコミット数（`commitsBehind`）が入る。取り込んでいない shard がある場合は `freshness.warnings` に入る。
+- `total` は上限で切る前の該当件数、`truncated` は `total` が `limit` を超えたことを表す。
+- `covers` の `summary.assertions` は常に `not-recorded`。段階 1 のカバレッジマップはアサーションを保存しないため、一覧のテストケースが対象を通るだけで検証していない場合を区別できない。
+
+| 終了コード | 意味                                                                                                           |
+| :--------- | :------------------------------------------------------------------------------------------------------------- |
+| 0          | 結果あり                                                                                                       |
+| 1          | 実行時の失敗（引数の誤り、カバレッジマップを開けない、スキーマのバージョンの不一致、`SELECT` 以外の SQL など） |
+| 2          | 該当なし（出力は行う）                                                                                         |
+| 3          | `--max-commits-behind` を超えた、またはコミットを比較できないため、結果を信頼できない（出力は行う）            |
+
+### 11.6 決定論性
+
+同じ入力から作ったカバレッジマップは、バイト単位で一致する。`db build` は、全行を固定の順序（テストケースは ID 順、ファイルはパス順、関数は開始位置順、画面と API はパターン順）で明示した ID と一緒に挿入し、最後に `VACUUM` を実行する。日時は入力の `meta.createdAt` から取り、`db build` を実行した時刻とマシンの絶対パスは保存しない。`finalize` は環境変数 `SOURCE_DATE_EPOCH` があればその時刻を `meta.createdAt` に使う。
+
+### 11.7 保存する内容の安全性
+
+- 保存する: アプリのファイルパス、関数名、ルートのパターン、API のメソッドとパスのパターン、テストケースの spec パス・タイトルの階層・タグ・注釈・実行の結果。
+- 保存しない: ソースの本文、URL のクエリ文字列とフラグメント、パスの中の ID、リクエストとレスポンスの本文。
+
+### 11.8 段階ごとの実装範囲
+
+| 段階 | 内容                                                                                                                                       | 状態     |
+| :--- | :----------------------------------------------------------------------------------------------------------------------------------------- | :------- |
+| 1    | テストケース単位の記録（ブラウザ側、関数単位）、画面と API の記録、`db build` / `db info` / `db query`、`query covers` / `test` / `symbol` | 実装済み |
+| 2    | 関数の安定したキーと本体のハッシュ、`pwcov plan`（分類 1・4・5）、`report diff` / `report delta`                                           | 未実装   |
+| 3    | アサーションの記録、`query duplicates`、`db update`、`plan` の分類 2・3                                                                    | 未実装   |
+| 4    | 手動検証の一覧（模擬の応答の検出、flaky、鮮度）、参照方式の `db pull` とマニフェスト                                                       | 未実装   |
+| 5    | 行単位のビットマップ（`query lines`）、サーバー側の時間窓による対応付け、HTML レポートでの表示                                             | 未実装   |
+| 6    | サーバー側のリクエスト単位の対応付け、MCP サーバー                                                                                         | 未実装   |
+
+未実装のサブコマンド（`db update` / `db prune` / `db verify` / `db pull` / `query duplicates` / `query lines` / `plan` / `report`）は、未実装であることを示して終了コード 1 で終了する。
+
+段階 1 で `freshness` が返すのはコミット数だけで、変更された関数の件数は返さない（本体のハッシュを保存する段階 2 で追加する）。複数のテストケースが 1 つの Page を共有する構成向けに、テストケースの開始と終了でカバレッジを区切る API（`handle.mark(testInfo)`）も段階 1 にはない。

@@ -39,6 +39,27 @@ export interface ServerCoverageOptions {
   projectLabel?: string;
 }
 
+/**
+ * Per-test recording options (`perTest`). Recording which test case executed which function,
+ * opened which screen and called which API is the input of `pwcov db build` (the coverage map).
+ */
+export interface PerTestOptions {
+  /**
+   * Screen route patterns such as `"/items/[id]"`. Visited URLs are replaced by the matching
+   * pattern so IDs in paths are never stored. Next.js `app/` and `pages/` routes are detected
+   * automatically; URLs without a matching pattern fall back to replacing ID-like segments by `[id]`.
+   */
+  routes?: string[];
+  /** API path patterns such as `"/api/items/[id]"` (same matching rules as `routes`). */
+  apiRoutes?: string[];
+  /**
+   * Origins whose navigations and fetch/XHR requests are recorded, in addition to the project's
+   * `use.baseURL` origin (e.g. `["http://localhost:4000"]` for an API server on another port).
+   * When neither `use.baseURL` nor `origins` is set, every http(s) origin is recorded.
+   */
+  origins?: string[];
+}
+
 export interface CoverageReporterOptions {
   /** Monorepo or workspace root directory (default: process.cwd()) */
   rootDir?: string;
@@ -76,6 +97,12 @@ export interface CoverageReporterOptions {
   thresholdBranches?: number;
   /** Explicit path to the pwcov Go binary */
   binaryPath?: string;
+  /**
+   * Record per-test data (test case × executed function, opened screens, called APIs, test results)
+   * into the `.cov.gz` artifact for `pwcov db build`. Disabled by default: when disabled, the
+   * artifact and the reports are identical to a run without this option.
+   */
+  perTest?: boolean | PerTestOptions;
 }
 
 export interface V8Range {
@@ -100,8 +127,44 @@ export interface V8ScriptCoverage {
   sourceMapRaw?: string;
 }
 
+/** Identity of the test case that produced a stream record (only written when `perTest` is enabled). */
+export interface StreamTest {
+  /** Spec file path relative to the Playwright config `rootDir` (POSIX separators). */
+  file: string;
+  line?: number;
+  column?: number;
+  /** `describe` titles followed by the test title. */
+  titlePath: string[];
+  tags?: string[];
+  annotations?: Array<{ type: string; description?: string }>;
+}
+
+/** Number of main-frame navigations to one URL path (query string and fragment removed). */
+export interface StreamNavigation {
+  path: string;
+  count: number;
+}
+
+/** Number of fetch/XHR requests to one method + URL path (query string and fragment removed). */
+export interface StreamRequest {
+  method: string;
+  path: string;
+  count: number;
+}
+
 export interface StreamRecord {
   playwrightProject: string;
   env: 'csr' | 'ssr';
   scripts: V8ScriptCoverage[];
+  test?: StreamTest;
+  navigations?: StreamNavigation[];
+  requests?: StreamRequest[];
+}
+
+/** One line of the test result JSONL file written by the reporter when `perTest` is enabled. */
+export interface TestResultRecord extends StreamTest {
+  project: string;
+  status: 'passed' | 'failed' | 'flaky' | 'skipped';
+  durationMs: number;
+  retries: number;
 }

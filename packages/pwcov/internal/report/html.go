@@ -47,7 +47,7 @@ func WriteHTMLReport(ir *model.CoverageIR, sourceRoot, outDir string) error {
 	}
 
 	payload, err := json.Marshal(htmlReportData{
-		IR:      ir,
+		IR:      ir.WithoutPerTestRecords(),
 		Sources: sources,
 	})
 	if err != nil {

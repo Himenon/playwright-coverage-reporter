@@ -1,4 +1,4 @@
-export { CoverageReporter, withCoverageReporter, default } from './reporter.js';
+export { CoverageReporter, toTestResultRecord, withCoverageReporter, default } from './reporter.js';
 export { coverageFixture, startContextCoverage, startCoverage, stopCoverage } from './fixture.js';
 export type {
   ContextCoverageHandle,
@@ -13,14 +13,20 @@ export {
   PACKAGE_BASE_NAME,
   PACKAGE_SCOPE,
   resolveBinaryPath,
+  resolvePerTestOptions,
 } from './binary.js';
 export type {
   BrowserCoverageOptions,
   CoverageReporterOptions,
+  PerTestOptions,
   ReportFormat,
   ScriptSourceMode,
   ServerCoverageOptions,
+  StreamNavigation,
   StreamRecord,
+  StreamRequest,
+  StreamTest,
+  TestResultRecord,
   V8Function,
   V8Range,
   V8ScriptCoverage,

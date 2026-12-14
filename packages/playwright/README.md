@@ -81,6 +81,28 @@ pnpm exec pwcov merge \
   --github-summary
 ```
 
+### 4. Per-Test Recording (`perTest`)
+
+With `perTest` set, the fixture records, for each test case, its identity (spec location, title hierarchy, tags, annotations), the paths the main frame navigated to, and the method and path of fetch / XHR requests; the reporter records the final result of each test case. `pwcov db build` builds the coverage map (SQLite) from these records. Without `perTest`, the fixture and the reporter record none of them.
+
+```ts
+withCoverageReporter({
+  include: ['src/**/*.{ts,tsx}'],
+  perTest: true,
+  // or with details:
+  // perTest: {
+  //   routes: ['/items/[id]'],            // screen patterns (Next.js app/ and pages/ are discovered automatically)
+  //   apiRoutes: ['/api/items/[id]'],     // API patterns
+  //   origins: ['http://localhost:4000'], // also record an origin other than use.baseURL
+  // },
+});
+```
+
+- URL query strings and fragments are not recorded. `pwcov` replaces paths with patterns (`/items/[id]`).
+- Recorded origins are the origin of `use.baseURL` plus `perTest.origins`. When neither is set, every http(s) origin is recorded.
+- The test case ID is derived from the spec file's relative path, the title hierarchy, and the Playwright project name, so it does not change with sharding.
+- When calling `startCoverage` / `stopCoverage` directly, pass `testInfo` (Playwright's `TestInfo`, which has `titlePath` and `file`). Coverage from calls without `titlePath` and `file` is not attributed to any test case.
+
 ## Package Development Commands
 
 ```bash

@@ -8,14 +8,17 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { constants as zlibConstants, crc32, createDeflateRaw, type DeflateRaw } from 'node:zlib';
 import { test as base, expect } from '@playwright/test';
-import type { BrowserContext, CDPSession, Page, TestInfo } from '@playwright/test';
+import type { BrowserContext, CDPSession, Frame, Page, Request, TestInfo } from '@playwright/test';
 import type {
   BrowserCoverageOptions,
   ScriptSourceMode,
+  StreamNavigation,
   StreamRecord,
+  StreamRequest,
+  StreamTest,
   V8ScriptCoverage,
 } from './types.js';
 
@@ -31,6 +34,17 @@ export type CoverageTestInfo = Pick<TestInfo, 'project'> & {
   title?: string;
   /** Optional test file path shown alongside `title` in `[pwcov]` diagnostic warnings. */
   file?: string;
+  /**
+   * Fields below are read only when `perTest` is enabled, to identify the test case of a
+   * coverage record. Passing Playwright's `TestInfo` provides all of them. Without `titlePath`
+   * and `file` (e.g. a worker-scoped fixture) the record is stored without a test case.
+   */
+  titlePath?: string[];
+  line?: number;
+  column?: number;
+  tags?: string[];
+  annotations?: Array<{ type: string; description?: string }>;
+  config?: { rootDir: string };
 };
 
 /**
@@ -48,6 +62,12 @@ export interface CoverageHandle {
   scriptMeta: Map<string, { url: string; sourceMapUrl?: string }>;
   detailed: boolean;
   sourceMode: ScriptSourceMode;
+  /** Main-frame navigations keyed by `<origin>|<pathname>` (filled only when `perTest` is enabled). */
+  navigations: Map<string, number>;
+  /** fetch/XHR requests keyed by `<METHOD> <origin>|<pathname>` (filled only when `perTest` is enabled). */
+  requests: Map<string, number>;
+  /** Removes the page listeners registered for per-test recording. */
+  detachPerTestListeners: () => void;
 }
 
 /**
@@ -86,6 +106,159 @@ const workerGzipWriters = new Map<string, WorkerGzipWriter>();
 const pageCoveragePromises = new WeakMap<Page, Promise<CoverageHandle | null>>();
 let exitHookRegistered = false;
 let missingTitleHintShown = false;
+
+function isPerTestEnabled(): boolean {
+  return process.env.PWCOV_PER_TEST === '1';
+}
+
+/** Returns `<origin>|<pathname>` for http(s) URLs. Query string and fragment are never kept. */
+function toOriginPathKey(rawUrl: string): string | undefined {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return undefined;
+    }
+    return `${u.origin}|${u.pathname}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function incrementCount(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+
+/**
+ * Registers page listeners that count main-frame navigations and fetch/XHR requests.
+ * Returns the function that removes the listeners.
+ */
+function attachPerTestListeners(
+  page: Page,
+  navigations: Map<string, number>,
+  requests: Map<string, number>,
+): () => void {
+  const onNavigated = (frame: Frame): void => {
+    if (frame !== page.mainFrame()) {
+      return;
+    }
+    const key = toOriginPathKey(frame.url());
+    if (key) {
+      incrementCount(navigations, key);
+    }
+  };
+  const onRequest = (request: Request): void => {
+    const type = request.resourceType();
+    if (type !== 'fetch' && type !== 'xhr') {
+      return;
+    }
+    const key = toOriginPathKey(request.url());
+    if (key) {
+      incrementCount(requests, `${request.method().toUpperCase()} ${key}`);
+    }
+  };
+  page.on('framenavigated', onNavigated);
+  page.on('request', onRequest);
+  return (): void => {
+    page.off('framenavigated', onNavigated);
+    page.off('request', onRequest);
+  };
+}
+
+/**
+ * Origins whose navigations and requests are recorded: the project's `use.baseURL` origin plus
+ * `perTest.origins`. `undefined` means "record every http(s) origin".
+ */
+function resolveRecordedOrigins(testInfo: CoverageTestInfo): Set<string> | undefined {
+  const origins = new Set<string>();
+  const baseURL = testInfo.project?.use?.baseURL;
+  if (typeof baseURL === 'string' && baseURL.length > 0) {
+    try {
+      origins.add(new URL(baseURL).origin);
+    } catch {
+      // Ignore malformed baseURL.
+    }
+  }
+  for (const raw of (process.env.PWCOV_PER_TEST_ORIGINS ?? '').split(',')) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    try {
+      origins.add(new URL(trimmed).origin);
+    } catch {
+      // Ignore malformed origin entries.
+    }
+  }
+  return origins.size > 0 ? origins : undefined;
+}
+
+/** Builds the test case identity of a stream record, or `undefined` when it cannot be identified. */
+function buildStreamTest(testInfo: CoverageTestInfo): StreamTest | undefined {
+  if (!testInfo.file || !testInfo.titlePath || testInfo.titlePath.length < 2) {
+    return undefined;
+  }
+  const rootDir = testInfo.config?.rootDir;
+  const file = (rootDir ? relative(rootDir, testInfo.file) : testInfo.file).replaceAll('\\', '/');
+  const test: StreamTest = {
+    file,
+    line: testInfo.line,
+    column: testInfo.column,
+    // `testInfo.titlePath` starts with the test file name: keep the describe titles and the test title.
+    titlePath: testInfo.titlePath.slice(1),
+  };
+  if (testInfo.tags && testInfo.tags.length > 0) {
+    test.tags = [...testInfo.tags];
+  }
+  if (testInfo.annotations && testInfo.annotations.length > 0) {
+    test.annotations = testInfo.annotations.map(
+      (a: { type: string; description?: string }): { type: string; description?: string } => ({
+        type: a.type,
+        description: a.description,
+      }),
+    );
+  }
+  return test;
+}
+
+/** Sums the per-page counters of all handles, keeping only the recorded origins. */
+function collectPerTestCounts(
+  handles: CoverageHandle[],
+  origins: Set<string> | undefined,
+): { navigations: StreamNavigation[]; requests: StreamRequest[] } {
+  const navigationCounts = new Map<string, number>();
+  const requestCounts = new Map<string, number>();
+  const splitKey = (key: string): { origin: string; path: string } => {
+    const sep = key.indexOf('|');
+    return { origin: key.slice(0, sep), path: key.slice(sep + 1) };
+  };
+  for (const h of handles) {
+    for (const [key, count] of h.navigations) {
+      const { origin, path } = splitKey(key);
+      if (!origins || origins.has(origin)) {
+        navigationCounts.set(path, (navigationCounts.get(path) ?? 0) + count);
+      }
+    }
+    for (const [key, count] of h.requests) {
+      const space = key.indexOf(' ');
+      const method = key.slice(0, space);
+      const { origin, path } = splitKey(key.slice(space + 1));
+      if (!origins || origins.has(origin)) {
+        const methodPath = `${method} ${path}`;
+        requestCounts.set(methodPath, (requestCounts.get(methodPath) ?? 0) + count);
+      }
+    }
+  }
+  const navigations: StreamNavigation[] = [...navigationCounts.entries()]
+    .sort((a: [string, number], b: [string, number]): number => a[0].localeCompare(b[0]))
+    .map(([path, count]: [string, number]): StreamNavigation => ({ path, count }));
+  const requests: StreamRequest[] = [...requestCounts.entries()]
+    .sort((a: [string, number], b: [string, number]): number => a[0].localeCompare(b[0]))
+    .map(([methodPath, count]: [string, number]): StreamRequest => {
+      const space = methodPath.indexOf(' ');
+      return { method: methodPath.slice(0, space), path: methodPath.slice(space + 1), count };
+    });
+  return { navigations, requests };
+}
 
 function getBaseStreamPath(): string {
   return process.env.PWCOV_CSR_STREAM || resolve(process.cwd(), '.pwcov', 'csr-stream.jsonl');
@@ -354,6 +527,11 @@ export function startCoverage(
     try {
       const cdp = await page.context().newCDPSession(page);
       const scriptMeta = new Map<string, { url: string; sourceMapUrl?: string }>();
+      const navigations = new Map<string, number>();
+      const requests = new Map<string, number>();
+      const detachPerTestListeners = isPerTestEnabled()
+        ? attachPerTestListeners(page, navigations, requests)
+        : (): void => {};
 
       if (sourceMode === 'debugger') {
         cdp.on(
@@ -376,7 +554,16 @@ export function startCoverage(
         detailed,
       });
 
-      return { cdp, page, scriptMeta, detailed, sourceMode };
+      return {
+        cdp,
+        page,
+        scriptMeta,
+        detailed,
+        sourceMode,
+        navigations,
+        requests,
+        detachPerTestListeners,
+      };
     } catch {
       pageCoveragePromises.delete(page);
       // Non-Chromium browsers (Firefox / WebKit) do not support CDP V8 coverage.
@@ -583,12 +770,35 @@ export async function stopCoverage(
     );
   }
 
-  if (scripts.length > 0) {
+  // Per-test recording: attach the test case identity, opened screens and called APIs.
+  // A record is written even with 0 scripts so the opened screens of the test case are kept.
+  let streamTest: StreamTest | undefined;
+  let perTestCounts: { navigations: StreamNavigation[]; requests: StreamRequest[] } | undefined;
+  if (isPerTestEnabled()) {
+    for (const h of valid) {
+      h.detachPerTestListeners();
+    }
+    streamTest = buildStreamTest(testInfo);
+    if (streamTest) {
+      perTestCounts = collectPerTestCounts(valid, resolveRecordedOrigins(testInfo));
+    }
+  }
+
+  if (scripts.length > 0 || streamTest) {
     const record: StreamRecord = {
       playwrightProject: testInfo.project.name,
       env: 'csr',
       scripts,
     };
+    if (streamTest && perTestCounts) {
+      record.test = streamTest;
+      if (perTestCounts.navigations.length > 0) {
+        record.navigations = perTestCounts.navigations;
+      }
+      if (perTestCounts.requests.length > 0) {
+        record.requests = perTestCounts.requests;
+      }
+    }
     const targetPath = resolveTargetStreamPath(baseStreamPath);
     const line = JSON.stringify(record) + '\n';
     if (targetPath.endsWith('.gz')) {

@@ -194,6 +194,42 @@ pnpm exec pwcov merge \
   --github-summary
 ```
 
+### 4. カバレッジマップ（テストケースと実装場所の対応を問い合わせる）
+
+`perTest` を有効にすると、テストケースごとに「実行した関数」「開いた画面」「呼んだ API」「実行の結果」を `.cov.gz` に記録します。`pwcov db build` が `.cov.gz` から SQLite の 1 ファイル（カバレッジマップ）を作り、`pwcov query` と SQL で問い合わせます。
+
+```ts
+withCoverageReporter({
+  include: ['src/**/*.{ts,tsx}'],
+  perTest: true, // 省略時は記録しません。省略時の出力は perTest 導入前と同じです
+});
+```
+
+```bash
+# 1. perTest を有効にして Playwright を実行する（Shard に分けない実行でも .pwcov/shards/local.cov.gz が出力されます）
+pnpm exec playwright test
+
+# 2. カバレッジマップを作る
+pnpm exec pwcov db build --inputs ".pwcov/shards/*.cov.gz" --out coverage-map.db
+
+# 3. 問い合わせる
+pnpm exec pwcov query covers --db coverage-map.db --route "/items/[id]"            # ある画面を通るテストケース
+pnpm exec pwcov query covers --db coverage-map.db --file src/lib/items.ts --symbol formatPrice
+pnpm exec pwcov query test   --db coverage-map.db --test "詳細を表示する"          # テストケースが実行した関数・画面・API
+pnpm exec pwcov query symbol --db coverage-map.db --symbol formatPrice             # 関数を実行するテストケース
+pnpm exec pwcov db query --db coverage-map.db --sql "SELECT * FROM v_uncovered_functions" --format csv
+```
+
+- **出力形式**: `--format json|markdown|text`。JSON は `schemaVersion` を持ち、`snapshot`（どのコミットをいつ計測したか）と `freshness` を結果より前に返します。
+- **終了コード**: `0` 結果あり / `1` 実行時の失敗 / `2` 該当なし / `3` `--max-commits-behind` を超えたため結果を信頼できない。
+- **確度**: ブラウザ側の関数の実行は `exact`（テストケース単位で取得）。サーバー側の実行はテストケースに対応付けず、`query symbol` が `unattributed`（確度 `unknown`）として返します。
+- **保存しない内容**: ソースの本文、URL のクエリ文字列、パスの中の ID（`/items/123` は `/items/[id]` として保存）、リクエストとレスポンスの本文。
+- **未実装**: アサーションの記録、`pwcov plan`、`pwcov report diff|delta`、`query duplicates|lines`、`db update|prune|verify|pull`。`covers` の結果は「対象を通るテストケース」であり、対象を検証しているかどうかは区別しません。
+
+**コーディングエージェント向けの使い方**: E2E テストを足す前に `pwcov query covers --format json` で対象の画面・関数・API を引き、既存のテストケースが返る場合は、返った spec ファイルと行を読んでから追加の要否を判断してください。終了コード `2` は、対象を通る既存のテストケースがないことを表します。
+
+スキーマとビューの一覧は [packages/pwcov/README.ja.md](./packages/pwcov/README.ja.md#カバレッジマップのスキーマ) を参照してください。
+
 ---
 
 開発への参加・ビルド・テスト手順については [CONTRIBUTING.md](./CONTRIBUTING.md) を参照してください。

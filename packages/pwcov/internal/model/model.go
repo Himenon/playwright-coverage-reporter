@@ -109,6 +109,9 @@ type FunctionCoverage struct {
 	EndCol    int           `json:"endCol"`
 	DeclLine  bool          `json:"declLine,omitempty"`
 	Counts    ProjectCounts `json:"counts"`
+	// TestHits lists the test cases that executed this function (indexes into CoverageIR.Tests,
+	// sorted by index). It is only recorded when per-test recording is enabled.
+	TestHits []TestHit `json:"testHits,omitempty"`
 }
 
 // BranchCoverage represents a single branch arm's canonical source coordinates and counts.
@@ -153,6 +156,10 @@ type CoverageIR struct {
 	WorkspaceProjects  []WorkspaceProject       `json:"workspaceProjects"`
 	PlaywrightProjects []string                 `json:"playwrightProjects"`
 	Files              map[string]*FileCoverage `json:"files"`
+	// Per-test records (only present when per-test recording is enabled).
+	Tests     []TestCase    `json:"tests,omitempty"`     // sorted by ID
+	RouteDefs []RouteDef    `json:"routeDefs,omitempty"` // sorted by (kind, pattern)
+	Meta      *SnapshotMeta `json:"meta,omitempty"`
 }
 
 // NewCoverageIR initializes a new CoverageIR.

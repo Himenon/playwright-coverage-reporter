@@ -1,14 +1,62 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import type { FullConfig, FullResult, Reporter } from '@playwright/test/reporter';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import type {
+  FullConfig,
+  FullResult,
+  Reporter,
+  TestCase,
+  TestResult,
+} from '@playwright/test/reporter';
 import {
   buildFinalizeArgs,
   invokePwcov,
   normalizeServerOptions,
   resolveBinaryPath,
+  resolvePerTestOptions,
 } from './binary.js';
-import type { CoverageReporterOptions } from './types.js';
+import type { CoverageReporterOptions, TestResultRecord } from './types.js';
+
+/**
+ * Converts a finished Playwright test case into one line of the test result JSONL file.
+ * `outcome` is the result after all retries (`test.outcome()`), `lastResult` the final attempt.
+ */
+export function toTestResultRecord(
+  test: TestCase,
+  lastResult: TestResult,
+  rootDir: string,
+): TestResultRecord {
+  const statusByOutcome: Record<ReturnType<TestCase['outcome']>, TestResultRecord['status']> = {
+    expected: lastResult.status === 'skipped' ? 'skipped' : 'passed',
+    unexpected: 'failed',
+    flaky: 'flaky',
+    skipped: 'skipped',
+  };
+  // `test.titlePath()` is ['', <project name>, <file>, ...describe titles, <test title>].
+  const titlePath = test.titlePath().slice(3);
+  const record: TestResultRecord = {
+    file: relative(rootDir, test.location.file).replaceAll('\\', '/'),
+    line: test.location.line,
+    column: test.location.column,
+    titlePath,
+    project: test.parent.project()?.name ?? '',
+    status: statusByOutcome[test.outcome()],
+    durationMs: Math.round(lastResult.duration),
+    retries: lastResult.retry,
+  };
+  if (test.tags.length > 0) {
+    record.tags = [...test.tags];
+  }
+  if (test.annotations.length > 0) {
+    record.annotations = test.annotations.map(
+      (a: { type: string; description?: string }): { type: string; description?: string } => ({
+        type: a.type,
+        description: a.description,
+      }),
+    );
+  }
+  return record;
+}
 
 /**
  * Thin Playwright Reporter that coordinates shard-aware CSR/SSR finalization
@@ -22,6 +70,9 @@ export class CoverageReporter implements Reporter {
   private skipPidFilePaths: string[] = [];
   private cdpCollectors: ChildProcess[] = [];
   private executedTests = 0;
+  private testsRootDir = '';
+  private testResultsPath = '';
+  private readonly finishedTests = new Map<string, { test: TestCase; result: TestResult }>();
 
   constructor(options: CoverageReporterOptions = {}) {
     this.options = options;
@@ -52,6 +103,21 @@ export class CoverageReporter implements Reporter {
     rmSync(join(tempDir, '.map-markers'), { recursive: true, force: true });
     process.env.PWCOV_CSR_STREAM = this.csrStreamPath;
     process.env.PWCOV_CSR_PER_WORKER_BASE = this.csrStreamPath;
+
+    // Per-test recording is opt-in: the fixture only attaches test identity, navigations and
+    // requests to stream records when PWCOV_PER_TEST=1.
+    this.testsRootDir = config.rootDir;
+    this.finishedTests.clear();
+    this.testResultsPath = join(tempDir, `tests-${shardTag}.jsonl`);
+    rmSync(this.testResultsPath, { force: true });
+    const perTest = resolvePerTestOptions(this.options.perTest);
+    if (perTest) {
+      process.env.PWCOV_PER_TEST = '1';
+      process.env.PWCOV_PER_TEST_ORIGINS = (perTest.origins ?? []).join(',');
+    } else {
+      delete process.env.PWCOV_PER_TEST;
+      delete process.env.PWCOV_PER_TEST_ORIGINS;
+    }
 
     if (this.options.browser?.detailed !== undefined) {
       process.env.PWCOV_BROWSER_DETAILED = String(this.options.browser.detailed);
@@ -107,6 +173,14 @@ export class CoverageReporter implements Reporter {
     this.executedTests++;
   }
 
+  onTestEnd(test: TestCase, result: TestResult): void {
+    if (!resolvePerTestOptions(this.options.perTest)) {
+      return;
+    }
+    // Called once per attempt: the last attempt of each test case wins.
+    this.finishedTests.set(test.id, { test, result });
+  }
+
   async onEnd(_result: FullResult): Promise<void> {
     if (this.cdpCollectors.length > 0) {
       await Promise.all(this.cdpCollectors.map((proc) => stopCdpCollector(proc)));
@@ -119,10 +193,23 @@ export class CoverageReporter implements Reporter {
     }
 
     const tempDir = resolve(process.cwd(), this.options.tempDir ?? '.pwcov');
-    const shardOutPath =
+    const perTest = resolvePerTestOptions(this.options.perTest);
+    const shardedOutPath =
       this.shard && this.shard.total > 1
         ? join(tempDir, 'shards', `shard-${this.shard.current}-of-${this.shard.total}.cov.gz`)
         : undefined;
+    // A non-sharded run with per-test recording also writes a .cov.gz for `pwcov db build`.
+    const shardOutPath =
+      shardedOutPath ?? (perTest ? join(tempDir, 'shards', 'local.cov.gz') : undefined);
+
+    if (perTest) {
+      const lines = [...this.finishedTests.values()].map(
+        ({ test, result }: { test: TestCase; result: TestResult }): string =>
+          JSON.stringify(toTestResultRecord(test, result, this.testsRootDir)),
+      );
+      mkdirSync(tempDir, { recursive: true });
+      writeFileSync(this.testResultsPath, lines.length > 0 ? `${lines.join('\n')}\n` : '', 'utf8');
+    }
 
     const binary = resolveBinaryPath(this.options.binaryPath);
     const args = buildFinalizeArgs({
@@ -132,6 +219,8 @@ export class CoverageReporter implements Reporter {
       skipPidFilePaths: this.skipPidFilePaths.length > 0 ? this.skipPidFilePaths : undefined,
       shard: this.shard,
       shardOutPath,
+      testResultsPath: perTest ? this.testResultsPath : undefined,
+      testsRootDir: perTest ? this.testsRootDir : undefined,
     });
 
     invokePwcov(binary, args);

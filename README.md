@@ -194,6 +194,42 @@ pnpm exec pwcov merge \
   --github-summary
 ```
 
+### 4. Coverage Map (Query Which Test Cases Reach Which Code)
+
+With `perTest` enabled, each test case records the functions it executed, the screens it opened, the APIs it called, and its result into `.cov.gz`. `pwcov db build` turns the `.cov.gz` files into a single SQLite file (the coverage map), which you query with `pwcov query` or SQL.
+
+```ts
+withCoverageReporter({
+  include: ['src/**/*.{ts,tsx}'],
+  perTest: true, // Off by default. Without it, the output is identical to the output before perTest existed
+});
+```
+
+```bash
+# 1. Run Playwright with perTest enabled (a non-sharded run also writes .pwcov/shards/local.cov.gz)
+pnpm exec playwright test
+
+# 2. Build the coverage map
+pnpm exec pwcov db build --inputs ".pwcov/shards/*.cov.gz" --out coverage-map.db
+
+# 3. Query it
+pnpm exec pwcov query covers --db coverage-map.db --route "/items/[id]"            # test cases that open a screen
+pnpm exec pwcov query covers --db coverage-map.db --file src/lib/items.ts --symbol formatPrice
+pnpm exec pwcov query test   --db coverage-map.db --test "shows item details"      # functions / screens / APIs of a test case
+pnpm exec pwcov query symbol --db coverage-map.db --symbol formatPrice             # test cases that execute a function
+pnpm exec pwcov db query --db coverage-map.db --sql "SELECT * FROM v_uncovered_functions" --format csv
+```
+
+- **Output formats**: `--format json|markdown|text`. JSON carries `schemaVersion` and returns `snapshot` (which commit was measured and when) and `freshness` before the results.
+- **Exit codes**: `0` results found / `1` runtime failure / `2` no match / `3` the snapshot is further behind than `--max-commits-behind`, so the result cannot be relied on.
+- **Confidence**: browser-side function execution is `exact` (captured per test case). Server-side execution is not attributed to a test case; `query symbol` returns it as `unattributed` (confidence `unknown`).
+- **Never stored**: source text, URL query strings, IDs inside paths (`/items/123` is stored as `/items/[id]`), request and response bodies.
+- **Not implemented yet**: assertion recording, `pwcov plan`, `pwcov report diff|delta`, `query duplicates|lines`, `db update|prune|verify|pull`. `covers` returns test cases that pass through the target; it does not tell whether they verify it.
+
+**For coding agents**: before adding an E2E test, run `pwcov query covers --format json` for the target screen, function, or API. When existing test cases are returned, read the returned spec file and line before deciding whether a new test is needed. Exit code `2` means no existing test case passes through the target.
+
+See [packages/pwcov/README.md](./packages/pwcov/README.md#coverage-map-schema) for the tables and views.
+
 ---
 
 For contributing guidelines, local builds, and test instructions, see [CONTRIBUTING.md](./CONTRIBUTING.md).

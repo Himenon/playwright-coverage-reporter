@@ -714,6 +714,7 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 		startCol  int
 		endLine   int
 		counts    model.ProjectCounts
+		testHits  []model.TestHit
 	}
 
 	jobs := make(chan *merger.MergedChunk, len(chunks))
@@ -804,6 +805,7 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 								startCol:  sc,
 								endLine:   el,
 								counts:    fn.Counts,
+								testHits:  fn.TestHits,
 							})
 						}
 					}
@@ -936,6 +938,7 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 						startCol:  origCol,
 						endLine:   endLine,
 						counts:    fn.Counts,
+						testHits:  fn.TestHits,
 					})
 				}
 			}
@@ -1045,6 +1048,9 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 					fn.Counts = model.ProjectCounts{}
 				}
 				fn.Counts.Merge(fh.counts)
+				if len(fh.testHits) > 0 {
+					fn.TestHits = model.MergeTestHits(fn.TestHits, fh.testHits)
+				}
 				matched = true
 				break
 			}
@@ -1060,6 +1066,7 @@ func ProjectChunks(chunks []*merger.MergedChunk, ir *model.CoverageIR, res *work
 				EndLine:   fh.endLine,
 				DeclLine:  isNamedDecl,
 				Counts:    counts,
+				TestHits:  model.MergeTestHits(nil, fh.testHits),
 			})
 		}
 		if hasPositiveCount(fh.counts) {

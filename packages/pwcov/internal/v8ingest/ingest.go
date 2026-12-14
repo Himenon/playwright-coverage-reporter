@@ -22,6 +22,10 @@ type StreamRecord struct {
 	PlaywrightProject string                    `json:"playwrightProject"`
 	Env               model.RuntimeEnv          `json:"env"`
 	Scripts           []merger.V8ScriptCoverage `json:"scripts"`
+	// Per-test fields (only written by the adapter when per-test recording is enabled).
+	Test        *StreamTest        `json:"test,omitempty"`
+	Navigations []StreamNavigation `json:"navigations,omitempty"`
+	Requests    []StreamRequest    `json:"requests,omitempty"`
 }
 
 // NodeSourceMapCacheEntry mirrors an entry in Node.js NODE_V8_COVERAGE `source-map-cache`.
@@ -44,6 +48,12 @@ var reNodeV8Filename = regexp.MustCompile(`^coverage-(\d+)-\d+-\d+\.json$`)
 // @himenon/playwright-coverage-reporter or `pwcov collect-cdp` and feeds scripts into cm
 // without any fixed line-length cap.
 func IngestStreamFile(path string, cm *merger.ChunkMerger) (int, error) {
+	return IngestStreamFileWithTests(path, cm, nil)
+}
+
+// IngestStreamFileWithTests behaves like IngestStreamFile and additionally attributes each
+// record's function executions to its test case when tests is non-nil.
+func IngestStreamFileWithTests(path string, cm *merger.ChunkMerger, tests *TestCollector) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
@@ -83,11 +93,12 @@ func IngestStreamFile(path string, cm *merger.ChunkMerger) (int, error) {
 			if proj == "" {
 				proj = "default"
 			}
+			testIndex := tests.Observe(rec)
 			for _, sc := range rec.Scripts {
 				if merger.IsOwnPluginScriptURL(sc.URL) {
 					continue
 				}
-				cm.AddScript(proj, env, sc)
+				cm.AddScriptForTest(proj, env, testIndex, sc)
 				count++
 			}
 		}
