@@ -124,6 +124,16 @@ function toOriginPathKey(rawUrl: string): string | undefined {
   }
 }
 
+/** Splits a key built by `toOriginPathKey` back into its origin and pathname. */
+function splitOriginPathKey(key: string): { origin: string; path: string } {
+  const sep = key.indexOf('|');
+  return { origin: key.slice(0, sep), path: key.slice(sep + 1) };
+}
+
+function compareEntryKeys(a: [string, number], b: [string, number]): number {
+  return a[0].localeCompare(b[0]);
+}
+
 function incrementCount(counts: Map<string, number>, key: string): void {
   counts.set(key, (counts.get(key) ?? 0) + 1);
 }
@@ -227,13 +237,9 @@ function collectPerTestCounts(
 ): { navigations: StreamNavigation[]; requests: StreamRequest[] } {
   const navigationCounts = new Map<string, number>();
   const requestCounts = new Map<string, number>();
-  const splitKey = (key: string): { origin: string; path: string } => {
-    const sep = key.indexOf('|');
-    return { origin: key.slice(0, sep), path: key.slice(sep + 1) };
-  };
   for (const h of handles) {
     for (const [key, count] of h.navigations) {
-      const { origin, path } = splitKey(key);
+      const { origin, path } = splitOriginPathKey(key);
       if (!origins || origins.has(origin)) {
         navigationCounts.set(path, (navigationCounts.get(path) ?? 0) + count);
       }
@@ -241,22 +247,26 @@ function collectPerTestCounts(
     for (const [key, count] of h.requests) {
       const space = key.indexOf(' ');
       const method = key.slice(0, space);
-      const { origin, path } = splitKey(key.slice(space + 1));
+      const { origin, path } = splitOriginPathKey(key.slice(space + 1));
       if (!origins || origins.has(origin)) {
         const methodPath = `${method} ${path}`;
         requestCounts.set(methodPath, (requestCounts.get(methodPath) ?? 0) + count);
       }
     }
   }
-  const navigations: StreamNavigation[] = [...navigationCounts.entries()]
-    .sort((a: [string, number], b: [string, number]): number => a[0].localeCompare(b[0]))
-    .map(([path, count]: [string, number]): StreamNavigation => ({ path, count }));
-  const requests: StreamRequest[] = [...requestCounts.entries()]
-    .sort((a: [string, number], b: [string, number]): number => a[0].localeCompare(b[0]))
-    .map(([methodPath, count]: [string, number]): StreamRequest => {
+  const navigationEntries: [string, number][] = [...navigationCounts.entries()];
+  navigationEntries.sort(compareEntryKeys);
+  const navigations: StreamNavigation[] = navigationEntries.map(
+    ([path, count]: [string, number]): StreamNavigation => ({ path, count }),
+  );
+  const requestEntries: [string, number][] = [...requestCounts.entries()];
+  requestEntries.sort(compareEntryKeys);
+  const requests: StreamRequest[] = requestEntries.map(
+    ([methodPath, count]: [string, number]): StreamRequest => {
       const space = methodPath.indexOf(' ');
       return { method: methodPath.slice(0, space), path: methodPath.slice(space + 1), count };
-    });
+    },
+  );
   return { navigations, requests };
 }
 

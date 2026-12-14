@@ -275,7 +275,7 @@ await test('perTest が有効でないとき、同じ TestInfo を渡しても�
   await stopCoverage(handle, itemDetailTestInfo);
 
   const record = JSON.parse(fs.readFileSync(streamPath, 'utf8').trim());
-  assert.deepEqual(Object.keys(record).sort(), ['env', 'playwrightProject', 'scripts']);
+  assert.deepEqual(Object.keys(record).toSorted(), ['env', 'playwrightProject', 'scripts']);
 });
 
 /**
