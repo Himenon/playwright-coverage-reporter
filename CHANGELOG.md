@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.6.0...@himenon/playwright-coverage-reporter-v0.7.0) (2026-12-14)
+
+
+### Features
+
+* split shared-page coverage per test case, add db schema and low-measured warning ([95eb68f](https://github.com/Himenon/playwright-coverage-reporter/commit/95eb68f98dbcbd003b30dfa227f9234ef7214805))
+
 ## [0.6.0](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.5.0...@himenon/playwright-coverage-reporter-v0.6.0) (2026-12-14)
 
 
