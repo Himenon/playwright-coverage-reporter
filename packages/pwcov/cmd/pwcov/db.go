@@ -41,6 +41,48 @@ func (e *exitCodeError) Error() string {
 	return "exit status " + strconv.Itoa(e.code)
 }
 
+// defaultMinMeasuredRatio is the share of executed test cases that must have a browser
+// coverage record before `finalize --per-test` and `db build` stay silent.
+const defaultMinMeasuredRatio = 0.5
+
+// unknownRecordCount tells lowMeasuredWarning that the number of coverage records written
+// without a test case is not available (it is not stored in .cov.gz).
+const unknownRecordCount = -1
+
+// lowMeasuredWarning returns a multi-line warning when fewer than minRatio of the executed
+// test cases (skipped ones are left out) have a browser coverage record, and "" otherwise.
+// recordsWithoutTest is the number of browser coverage records that carried no test case.
+func lowMeasuredWarning(tests []model.TestCase, recordsWithoutTest int, minRatio float64) string {
+	if minRatio <= 0 {
+		return ""
+	}
+	executed, measured := 0, 0
+	for _, tc := range tests {
+		if tc.Result != nil && tc.Result.Status == model.TestStatusSkipped && !tc.Measured {
+			continue
+		}
+		executed++
+		if tc.Measured {
+			measured++
+		}
+	}
+	if executed == 0 || float64(measured) >= minRatio*float64(executed) {
+		return ""
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "[pwcov] warning: only %d of %d executed test case(s) have a browser coverage record (%.0f%%, below the %.0f%% set by --per-test-min-measured-ratio).\n",
+		measured, executed, 100*float64(measured)/float64(executed), 100*minRatio)
+	if recordsWithoutTest > 0 {
+		fmt.Fprintf(&b, "[pwcov]   %d browser coverage record(s) were written without a test case.\n", recordsWithoutTest)
+	}
+	b.WriteString("[pwcov]   Likely causes and fixes:\n")
+	b.WriteString("[pwcov]   - Several test cases share one Page (worker-scoped fixture, beforeAll): register the Page with `trackSharedPage(page)` and use the `test` exported by this package, or call `handle.mark(testInfo)` when each test case ends.\n")
+	b.WriteString("[pwcov]   - `stopCoverage(handle, info)` receives an object without `titlePath` and `file`: pass Playwright's `TestInfo` of the test case.\n")
+	b.WriteString("[pwcov]   - Test cases that open no Page (API-only) produce no browser coverage record: lower `perTest.minMeasuredRatio`, or set it to 0 to turn this warning off.\n")
+	return b.String()
+}
+
 // stdout is replaced in tests to capture command output.
 var stdout io.Writer = os.Stdout
 
@@ -57,25 +99,27 @@ var notImplemented = map[string]string{
 }
 
 func notImplementedError(name string) error {
-	return fmt.Errorf("`pwcov %s` (%s) is not implemented in this version. Available: db build, db info, db query, query covers, query test, query symbol", name, notImplemented[name])
+	return fmt.Errorf("`pwcov %s` (%s) is not implemented in this version. Available: db build, db info, db schema, db query, query covers, query test, query symbol", name, notImplemented[name])
 }
 
 func runDB(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: pwcov db <build|info|query> [flags]")
+		return fmt.Errorf("usage: pwcov db <build|info|schema|query> [flags]")
 	}
 	switch args[0] {
 	case "build":
 		return runDBBuild(args[1:])
 	case "info":
 		return runDBInfo(args[1:])
+	case "schema":
+		return runDBSchema(args[1:])
 	case "query":
 		return runDBQuery(args[1:])
 	default:
 		if _, ok := notImplemented["db "+args[0]]; ok {
 			return notImplementedError("db " + args[0])
 		}
-		return fmt.Errorf("unknown db subcommand %q (expected: build, info, query)", args[0])
+		return fmt.Errorf("unknown db subcommand %q (expected: build, info, schema, query)", args[0])
 	}
 }
 
@@ -171,6 +215,7 @@ func runDBBuild(args []string) error {
 	exclude := fs.String("exclude", "", "Optional comma-separated exclude globs for the --root scan")
 	outPath := fs.String("out", "", "Output path of the coverage map (SQLite file)")
 	granularity := fs.String("granularity", covdb.GranularityFunction, "Recording granularity (only \"function\" is available in this version)")
+	minMeasuredRatio := fs.Float64("per-test-min-measured-ratio", defaultMinMeasuredRatio, "Warn when the share of executed test cases that have a browser coverage record is below this ratio (0 disables the warning)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -236,6 +281,9 @@ func runDBBuild(args []string) error {
 		len(paths), len(merged.Tests), measured, len(merged.Files), snap.Complete, size, *outPath)
 	if len(merged.Tests) == 0 {
 		fmt.Fprintln(os.Stderr, "[pwcov] warning: the inputs contain no per-test records. Enable `perTest: true` in withCoverageReporter(...) and run the tests again.")
+	}
+	if warning := lowMeasuredWarning(merged.Tests, unknownRecordCount, *minMeasuredRatio); warning != "" {
+		fmt.Fprint(os.Stderr, warning)
 	}
 	if !snap.Complete {
 		fmt.Fprintf(os.Stderr, "[pwcov] warning: the coverage map does not include every shard (shardTotal=%d, missing=%v).\n", snap.ShardTotal, snap.MissingShards)
@@ -517,6 +565,42 @@ func runDBInfo(args []string) error {
 	return nil
 }
 
+func runDBSchema(args []string) error {
+	fs := flag.NewFlagSet("db schema", flag.ContinueOnError)
+	dbPath := fs.String("db", "", "Path to the coverage map (SQLite file created by `pwcov db build`)")
+	format := fs.String("format", "text", "Output format: json | markdown | text")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *dbPath == "" {
+		return fmt.Errorf("--db is required")
+	}
+	if *format != "json" && *format != "markdown" && *format != "text" {
+		return fmt.Errorf("--format %q is not supported (expected: json, markdown, text)", *format)
+	}
+	if _, err := os.Stat(*dbPath); err != nil {
+		return fmt.Errorf("coverage map %s cannot be read: %w", *dbPath, err)
+	}
+	db, err := covdb.OpenReadOnly(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	info, err := covdb.LoadSchema(db)
+	if err != nil {
+		return err
+	}
+	switch *format {
+	case "json":
+		return info.WriteJSON(stdout)
+	case "markdown":
+		return info.WriteMarkdown(stdout)
+	default:
+		return info.WriteText(stdout)
+	}
+}
+
 func runDBQuery(args []string) error {
 	fs := flag.NewFlagSet("db query", flag.ContinueOnError)
 	dbPath := fs.String("db", "", "Path to the coverage map (SQLite file created by `pwcov db build`)")
@@ -547,6 +631,9 @@ func runDBQuery(args []string) error {
 	if err != nil {
 		if errors.Is(err, covdb.ErrNotSelect) {
 			return err
+		}
+		if msg := err.Error(); strings.Contains(msg, "no such column") || strings.Contains(msg, "no such table") {
+			return fmt.Errorf("run --sql: %w\nList the tables, views and their columns with: pwcov db schema --db %s", err, *dbPath)
 		}
 		return fmt.Errorf("run --sql: %w", err)
 	}

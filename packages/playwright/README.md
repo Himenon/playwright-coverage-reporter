@@ -102,6 +102,46 @@ withCoverageReporter({
 - Recorded origins are the origin of `use.baseURL` plus `perTest.origins`. When neither is set, every http(s) origin is recorded.
 - The test case ID is derived from the spec file's relative path, the title hierarchy, and the Playwright project name, so it does not change with sharding.
 - When calling `startCoverage` / `stopCoverage` directly, pass `testInfo` (Playwright's `TestInfo`, which has `titlePath` and `file`). Coverage from calls without `titlePath` and `file` is not attributed to any test case.
+- `perTest.minMeasuredRatio` (default `0.5`): when the share of executed test cases that have a browser coverage record is below this ratio, `pwcov` prints a warning with likely causes and fixes. `0` turns the warning off.
+
+### 5. One Page Shared by Several Test Cases (Worker-Scoped Fixture / `beforeAll`)
+
+Register the page with `trackSharedPage(page)`. The automatic fixture built into this package's `test` then splits the page's records per test case when each test case ends.
+
+```ts
+import { test as base, trackSharedPage } from '@himenon/playwright-coverage-reporter/test';
+import type { Page } from '@playwright/test';
+
+export const test = base.extend<{}, { sharedPage: Page }>({
+  sharedPage: [
+    async ({ browser }, use, workerInfo) => {
+      const page = await browser.newPage();
+      const tracked = await trackSharedPage(page); // call it before page.goto()
+      await login(page);
+      await tracked?.mark(workerInfo); // store everything so far (the login) without a test case
+      await use(page);
+      await page.close();
+    },
+    { scope: 'worker' },
+  ],
+});
+```
+
+- Without `tracked.mark(workerInfo)`, what runs while the fixture is being set up goes into the record of the first test case executed by that worker.
+- When `trackSharedPage(page)` is called inside `beforeAll`, the automatic fixture stores what ran before the first test case as a record without a test case.
+- From the second test case on, what runs between the end of one test case and the end of the next (including `afterAll` / `beforeAll`) goes into the record of the next test case.
+- A test case that only interacts with the page, without navigating, gets the screen shown when it began recorded as opened once.
+- What runs between the end of the last test case and `page.close()` is not recorded. To record it, call `await tracked?.mark(workerInfo)` before `page.close()`.
+- The automatic fixture calls `Profiler.takePreciseCoverage` once per test case. From the second record on, only the functions the test case executed, and the functions nested inside them, are written. Scripts loaded again by a navigation or reload are written with all their functions.
+
+You can also split the records yourself, without the automatic fixture.
+
+| API                                                         | Purpose                                                                                                                                                     |
+| :---------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handle.mark(testInfo)` / `markCoverage(handles, testInfo)` | Write the coverage, opened screens and called APIs since the previous record as a record of `testInfo`'s test case, and keep collecting on the same session |
+| `markSharedPages(testInfo)`                                 | Split every page registered with `trackSharedPage`. Call it from `test.afterEach` when you use the `test` of `@playwright/test` as is                       |
+| `sharedPageCoverageFixture`                                 | The automatic fixture definition, to add to your own `base.extend(...)`                                                                                     |
+| `startCoverage(page)` after `stopCoverage`                  | Start over on the same page with a new session                                                                                                              |
 
 ## Package Development Commands
 

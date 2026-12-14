@@ -46,6 +46,16 @@ type coversOutput struct {
 	} `json:"results"`
 }
 
+type schemaOutput struct {
+	Command string `json:"command"`
+	Views   []struct {
+		Name    string `json:"name"`
+		Columns []struct {
+			Name string `json:"name"`
+		} `json:"columns"`
+	} `json:"views"`
+}
+
 type perTestRepo struct {
 	root       string
 	shard1Path string
@@ -284,6 +294,36 @@ func TestCoverageMapEndToEnd(t *testing.T) {
 		testutil.NoError(t, err, "カバレッジマップの情報の表示")
 		testutil.Contains(t, out, "test cases: 3 (2 with browser coverage)", "テストケースの件数の行")
 		testutil.Contains(t, out, "shards: total=2 missing=[] complete=true", "shard の行")
+	})
+
+	t.Run("表とビューの一覧に、ビューごとの列名が定義の順に出る", func(t *testing.T) {
+		out, err := captureStdout(t, []string{"db", "schema", "--db", repo.dbPath})
+		testutil.NoError(t, err, "表とビューの一覧の表示")
+		testutil.Contains(t, out, "coverage map schema version: 1", "スキーマのバージョンの行")
+		testutil.Contains(t, out, "  v_uncovered_functions\n    file, function_id, function_name, start_line, end_line\n", "v_uncovered_functions の列名")
+		testutil.Contains(t, out, "  test_search\n    title, spec_file, tags\n", "全文検索の表の列名")
+		testutil.NotContains(t, out, "test_search_data", "SQLite が全文検索用に作る内部の表")
+	})
+
+	t.Run("表とビューの一覧の JSON に、5 件のビューが名前の順に入る", func(t *testing.T) {
+		out, err := captureStdout(t, []string{"db", "schema", "--db", repo.dbPath, "--format", "json"})
+		testutil.NoError(t, err, "表とビューの一覧の JSON の表示")
+		var doc schemaOutput
+		testutil.NoError(t, json.Unmarshal([]byte(out), &doc), "JSON の解析")
+		var viewNames []string
+		for _, view := range doc.Views {
+			viewNames = append(viewNames, view.Name)
+		}
+		testutil.Equal(t, doc.Command, "db schema", "コマンド名")
+		testutil.DeepEqual(t, viewNames, []string{"v_api_tests", "v_function_tests", "v_route_tests", "v_test_summary", "v_uncovered_functions"}, "ビューの名前")
+		testutil.Equal(t, doc.Views[4].Columns[0].Name, "file", "v_uncovered_functions の 1 列目")
+	})
+
+	t.Run("ビューにない列名を指定した SQL は、列名の一覧を表示するコマンドを案内して失敗する", func(t *testing.T) {
+		_, err := captureStdout(t, []string{"db", "query", "--db", repo.dbPath, "--sql", "SELECT file_path FROM v_uncovered_functions"})
+		testutil.IsError(t, err, "ビューにない列名を指定した SQL の実行")
+		testutil.Contains(t, err.Error(), "no such column: file_path", "失敗の理由")
+		testutil.Contains(t, err.Error(), "pwcov db schema --db "+repo.dbPath, "列名の一覧を表示するコマンドの案内")
 	})
 
 	t.Run("まだ提供していない db update は、提供していないことを示して失敗する", func(t *testing.T) {

@@ -217,6 +217,9 @@ export function buildFinalizeArgs(input: FinalizeArgsInput): string[] {
     for (const pattern of perTest.apiRoutes ?? []) {
       args.push('--api-pattern', pattern);
     }
+    if (perTest.minMeasuredRatio !== undefined) {
+      args.push('--per-test-min-measured-ratio', String(perTest.minMeasuredRatio));
+    }
     // Collection settings recorded in the snapshot, so two snapshots can be checked for comparability.
     args.push('--meta', `browser.sourceMode=${options.browser?.sourceMode ?? 'debugger'}`);
     args.push('--meta', `browser.detailed=${String(options.browser?.detailed ?? true)}`);

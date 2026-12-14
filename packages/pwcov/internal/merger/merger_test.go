@@ -137,3 +137,93 @@ func TestAddScriptForTestRecordsPerTestFunctionHits(t *testing.T) {
 		testutil.Equal(t, len(remove.TestHits), 0, "一度も実行されなかった remove のテストケースごとの記録の件数")
 	})
 }
+
+// appScript は、共有する Page の 1 件のスクリプトの実行記録を作る。関数の入れ子は次のとおり。
+//
+//	スクリプト全体 (0-200)
+//	├─ renderList (10-100)   内側に分岐 (40-50) と onRowClick (60-90) を持つ
+//	├─ formatPrice (110-150) 内側に pad (120-140) を持つ
+//	└─ unusedHelper (160-190)
+func appScript(functions []V8Function) V8ScriptCoverage {
+	return V8ScriptCoverage{URL: "http://localhost/app.js", SourceHash: "h1", Functions: functions}
+}
+
+func TestFollowUpRecordOmittingUnexecutedFunctions(t *testing.T) {
+	// 1 回目の記録: ページの読み込みで、スクリプト全体と renderList が実行された。全部の関数が入る。
+	var firstRecord V8ScriptCoverage = appScript([]V8Function{
+		{FunctionName: "", Ranges: []V8Range{{StartOffset: 0, EndOffset: 200, Count: 1}}},
+		{FunctionName: "renderList", Ranges: []V8Range{{StartOffset: 10, EndOffset: 100, Count: 1}, {StartOffset: 40, EndOffset: 50, Count: 0}}},
+		{FunctionName: "onRowClick", Ranges: []V8Range{{StartOffset: 60, EndOffset: 90, Count: 0}}},
+		{FunctionName: "formatPrice", Ranges: []V8Range{{StartOffset: 110, EndOffset: 150, Count: 0}}},
+		{FunctionName: "pad", Ranges: []V8Range{{StartOffset: 120, EndOffset: 140, Count: 0}}},
+		{FunctionName: "unusedHelper", Ranges: []V8Range{{StartOffset: 160, EndOffset: 190, Count: 0}}},
+	})
+	// 2 回目の記録（V8 が返すそのままの形）: onRowClick が 2 回、formatPrice が 1 回実行された。
+	var secondRecordComplete V8ScriptCoverage = appScript([]V8Function{
+		{FunctionName: "", Ranges: []V8Range{{StartOffset: 0, EndOffset: 200, Count: 0}}},
+		{FunctionName: "renderList", Ranges: []V8Range{{StartOffset: 10, EndOffset: 100, Count: 0}}},
+		{FunctionName: "onRowClick", Ranges: []V8Range{{StartOffset: 60, EndOffset: 90, Count: 2}}},
+		{FunctionName: "formatPrice", Ranges: []V8Range{{StartOffset: 110, EndOffset: 150, Count: 1}}},
+		{FunctionName: "pad", Ranges: []V8Range{{StartOffset: 120, EndOffset: 140, Count: 0}}},
+		{FunctionName: "unusedHelper", Ranges: []V8Range{{StartOffset: 160, EndOffset: 190, Count: 0}}},
+	})
+
+	t.Run("2 回目の記録から、自分も外側の関数も実行されていない関数を省いても、区間ごとの実行回数と関数ごとの実行回数は省かない場合と一致する", func(t *testing.T) {
+		// Fixture が書く形: 実行された関数（onRowClick, formatPrice）と、実行された関数の内側の関数（pad）だけ。
+		var secondRecordReduced V8ScriptCoverage = appScript([]V8Function{
+			{FunctionName: "onRowClick", Ranges: []V8Range{{StartOffset: 60, EndOffset: 90, Count: 2}}},
+			{FunctionName: "formatPrice", Ranges: []V8Range{{StartOffset: 110, EndOffset: 150, Count: 1}}},
+			{FunctionName: "pad", Ranges: []V8Range{{StartOffset: 120, EndOffset: 140, Count: 0}}},
+		})
+
+		var complete *ChunkMerger = NewChunkMerger()
+		complete.AddScriptForTest("Desktop Chrome", model.EnvCSR, 0, firstRecord)
+		complete.AddScriptForTest("Desktop Chrome", model.EnvCSR, 1, secondRecordComplete)
+		var reduced *ChunkMerger = NewChunkMerger()
+		reduced.AddScriptForTest("Desktop Chrome", model.EnvCSR, 0, firstRecord)
+		reduced.AddScriptForTest("Desktop Chrome", model.EnvCSR, 1, secondRecordReduced)
+
+		testutil.DeepEqual(t, reduced.Finalize(), complete.Finalize(), "関数を省いた記録を取り込んだ結果")
+	})
+
+	t.Run("実行された関数の内側にある実行されていない関数まで省くと、内側の関数の区間に外側の関数の実行回数が加わる（Fixture が内側の関数を省かない理由）", func(t *testing.T) {
+		var secondRecordWithoutPad V8ScriptCoverage = appScript([]V8Function{
+			{FunctionName: "onRowClick", Ranges: []V8Range{{StartOffset: 60, EndOffset: 90, Count: 2}}},
+			{FunctionName: "formatPrice", Ranges: []V8Range{{StartOffset: 110, EndOffset: 150, Count: 1}}},
+		})
+		var cm *ChunkMerger = NewChunkMerger()
+		cm.AddScriptForTest("Desktop Chrome", model.EnvCSR, 0, firstRecord)
+		cm.AddScriptForTest("Desktop Chrome", model.EnvCSR, 1, secondRecordWithoutPad)
+
+		var segmentsOverPad []AtomicRange
+		for _, seg := range cm.Finalize()[0].Segments {
+			segmentsOverPad = append(segmentsOverPad, segmentCoveringPadOrNothing(seg)...)
+		}
+		testutil.Equal(t, len(segmentsOverPad), 1, "pad の範囲 (120-140) を含む区間の件数")
+		testutil.Equal(t, segmentsOverPad[0].Counts["Desktop Chrome"].CSR, uint64(1), "一度も実行されていない pad の範囲に加わった実行回数")
+	})
+
+	t.Run("実行された関数の内側にある実行されていない関数を残した記録では、内側の関数の区間の実行回数は 0 のまま残る", func(t *testing.T) {
+		var secondRecordWithPad V8ScriptCoverage = appScript([]V8Function{
+			{FunctionName: "onRowClick", Ranges: []V8Range{{StartOffset: 60, EndOffset: 90, Count: 2}}},
+			{FunctionName: "formatPrice", Ranges: []V8Range{{StartOffset: 110, EndOffset: 150, Count: 1}}},
+			{FunctionName: "pad", Ranges: []V8Range{{StartOffset: 120, EndOffset: 140, Count: 0}}},
+		})
+		var cm *ChunkMerger = NewChunkMerger()
+		cm.AddScriptForTest("Desktop Chrome", model.EnvCSR, 0, firstRecord)
+		cm.AddScriptForTest("Desktop Chrome", model.EnvCSR, 1, secondRecordWithPad)
+
+		var segmentsOverPad []AtomicRange
+		for _, seg := range cm.Finalize()[0].Segments {
+			segmentsOverPad = append(segmentsOverPad, segmentCoveringPadOrNothing(seg)...)
+		}
+		testutil.Equal(t, len(segmentsOverPad), 1, "pad の範囲 (120-140) を含む区間の件数")
+		testutil.Equal(t, segmentsOverPad[0].Counts["Desktop Chrome"].CSR, uint64(0), "一度も実行されていない pad の範囲の実行回数")
+	})
+}
+
+// segmentCoveringPadOrNothing は、区間が pad の範囲 (120-140) を含むときだけ、その区間を 1 件返す。
+func segmentCoveringPadOrNothing(seg AtomicRange) []AtomicRange {
+	var segmentsByMatch map[bool][]AtomicRange = map[bool][]AtomicRange{true: {seg}, false: nil}
+	return segmentsByMatch[seg.StartOffset <= 120 && seg.EndOffset >= 140]
+}

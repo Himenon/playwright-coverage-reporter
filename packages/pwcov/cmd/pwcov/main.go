@@ -82,6 +82,7 @@ Usage:
   pwcov merge       [flags]   Merge multiple .cov.gz shard IRs and generate reports (no .next required)
   pwcov db build    [flags]   Build the coverage map (SQLite) from .cov.gz files recorded with perTest enabled
   pwcov db info     [flags]   Print snapshot, row counts and size of a coverage map
+  pwcov db schema   [flags]   List the tables and views of a coverage map with their columns
   pwcov db query    [flags]   Run one read-only SELECT statement against a coverage map
   pwcov query covers [flags]  List test cases passing through a screen, file, function, API or keyword
   pwcov query test   [flags]  Test case -> executed files and functions, opened screens, called APIs
@@ -281,6 +282,7 @@ func runFinalize(args []string) error {
 	var apiPatternFlags multiFlag
 	fs.Var(&apiPatternFlags, "api-pattern", "API path pattern such as /api/items/[id] (repeatable, requires --per-test)")
 	var metaFlags multiFlag
+	minMeasuredRatio := fs.Float64("per-test-min-measured-ratio", defaultMinMeasuredRatio, "Warn when the share of executed test cases that have a browser coverage record is below this ratio (0 disables the warning, requires --per-test)")
 	fs.Var(&metaFlags, "meta", "Collection setting recorded in the snapshot as key=value (repeatable, requires --per-test)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -443,7 +445,10 @@ func runFinalize(args []string) error {
 				measured++
 			}
 		}
-		fmt.Fprintf(os.Stderr, "[pwcov] per-test: tests=%d (measured=%d) routeDefs=%d\n", len(ir.Tests), measured, len(ir.RouteDefs))
+		fmt.Fprintf(os.Stderr, "[pwcov] per-test: tests=%d (measured=%d) routeDefs=%d recordsWithoutTest=%d\n", len(ir.Tests), measured, len(ir.RouteDefs), collector.RecordsWithoutTest())
+		if warning := lowMeasuredWarning(ir.Tests, collector.RecordsWithoutTest(), *minMeasuredRatio); warning != "" {
+			fmt.Fprint(os.Stderr, warning)
+		}
 	}
 
 	hitFiles := countHitFiles(ir)

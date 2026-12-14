@@ -217,7 +217,8 @@ pnpm exec pwcov query covers --db coverage-map.db --route "/items/[id]"         
 pnpm exec pwcov query covers --db coverage-map.db --file src/lib/items.ts --symbol formatPrice
 pnpm exec pwcov query test   --db coverage-map.db --test "詳細を表示する"          # テストケースが実行した関数・画面・API
 pnpm exec pwcov query symbol --db coverage-map.db --symbol formatPrice             # 関数を実行するテストケース
-pnpm exec pwcov db query --db coverage-map.db --sql "SELECT * FROM v_uncovered_functions" --format csv
+pnpm exec pwcov db query --db coverage-map.db --sql "SELECT file, function_name FROM v_uncovered_functions" --format csv
+pnpm exec pwcov db schema --db coverage-map.db                                     # 表とビューの列名の一覧
 ```
 
 - **出力形式**: `--format json|markdown|text`。JSON は `schemaVersion` を持ち、`snapshot`（どのコミットをいつ計測したか）と `freshness` を結果より前に返します。
@@ -228,7 +229,10 @@ pnpm exec pwcov db query --db coverage-map.db --sql "SELECT * FROM v_uncovered_f
 
 **コーディングエージェント向けの使い方**: E2E テストを足す前に `pwcov query covers --format json` で対象の画面・関数・API を引き、既存のテストケースが返る場合は、返った spec ファイルと行を読んでから追加の要否を判断してください。終了コード `2` は、対象を通る既存のテストケースがないことを表します。
 
-スキーマとビューの一覧は [packages/pwcov/README.ja.md](./packages/pwcov/README.ja.md#カバレッジマップのスキーマ) を参照してください。
+- **複数のテストケースが 1 つの Page を共有する構成**（worker 単位のフィクスチャ / `beforeAll`）: `trackSharedPage(page)` で Page を登録すると、テストケースの終了ごとに記録が区切られます。登録しない場合、テストケースに対応付く記録がほぼ残りません。手順は [packages/playwright/README.ja.md](./packages/playwright/README.ja.md#5-複数のテストケースが-1-つの-page-を共有する構成worker-単位のフィクスチャ--beforeall) を参照してください。
+- **ブラウザ側の記録を持つテストケースが少ないとき**: 実行したテストケースの 50%（`perTest.minMeasuredRatio`）を下回ると、`pwcov` が原因の候補と対処を警告として出します。
+
+スキーマとビューの列名の一覧は [packages/pwcov/README.ja.md](./packages/pwcov/README.ja.md#カバレッジマップのスキーマ) を参照してください。
 
 ---
 

@@ -62,6 +62,8 @@ type testEntry struct {
 type TestCollector struct {
 	byID    map[string]int
 	entries []*testEntry
+	// recordsWithoutTest counts browser coverage records that carried scripts but no test case.
+	recordsWithoutTest int
 }
 
 // NewTestCollector creates an empty TestCollector.
@@ -112,7 +114,13 @@ func (c *TestCollector) indexFor(project string, st StreamTest) int {
 // Observe registers the test case of a coverage stream record and returns its index,
 // or -1 when the record carries no test identity (e.g. a worker-scoped fixture or server coverage).
 func (c *TestCollector) Observe(rec StreamRecord) int {
-	if c == nil || rec.Test == nil || len(rec.Test.TitlePath) == 0 || rec.Test.File == "" {
+	if c == nil {
+		return -1
+	}
+	if rec.Test == nil || len(rec.Test.TitlePath) == 0 || rec.Test.File == "" {
+		if rec.Env != model.EnvSSR && len(rec.Scripts) > 0 {
+			c.recordsWithoutTest++
+		}
 		return -1
 	}
 	project := rec.PlaywrightProject
@@ -133,6 +141,15 @@ func (c *TestCollector) Observe(rec StreamRecord) int {
 		}
 	}
 	return idx
+}
+
+// RecordsWithoutTest returns how many browser coverage records carried scripts but no test
+// case (e.g. a Page shared by several test cases, or `stopCoverage` without `titlePath`).
+func (c *TestCollector) RecordsWithoutTest() int {
+	if c == nil {
+		return 0
+	}
+	return c.recordsWithoutTest
 }
 
 // IngestTestResults reads the reporter's test result JSONL file. Test cases that produced no

@@ -58,6 +58,12 @@ export interface PerTestOptions {
    * When neither `use.baseURL` nor `origins` is set, every http(s) origin is recorded.
    */
   origins?: string[];
+  /**
+   * `pwcov` prints a warning with likely causes when the share of executed test cases that
+   * have a browser coverage record is below this ratio (default: `0.5`). Set `0` to turn the
+   * warning off, e.g. for a suite made mostly of test cases that open no `Page`.
+   */
+  minMeasuredRatio?: number;
 }
 
 export interface CoverageReporterOptions {

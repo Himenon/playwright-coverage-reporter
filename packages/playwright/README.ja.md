@@ -102,6 +102,46 @@ withCoverageReporter({
 - 記録するオリジンは `use.baseURL` のオリジンと `perTest.origins` です。どちらも未設定の場合は http(s) の全オリジンを記録します。
 - テストケースの ID は「spec ファイルの相対パス・タイトルの階層・Playwright project 名」から作るため、Shard の分け方では変わりません。
 - `startCoverage` / `stopCoverage` を直接呼ぶ場合は、`testInfo`（`titlePath` と `file` を持つ Playwright の `TestInfo`）を渡してください。`titlePath` と `file` のない呼び出しのカバレッジは、どのテストケースにも対応付けません。
+- `perTest.minMeasuredRatio`（既定 `0.5`）: 実行したテストケースのうちブラウザ側の記録を持つテストケースの割合がこの値を下回ると、`pwcov` が原因の候補と対処を警告として出します。`0` で警告しません。
+
+### 5. 複数のテストケースが 1 つの Page を共有する構成（worker 単位のフィクスチャ / `beforeAll`）
+
+`trackSharedPage(page)` で Page を登録すると、このパッケージの `test` に入っている自動フィクスチャが、テストケースの終了時にその Page の記録をテストケースごとに区切ります。
+
+```ts
+import { test as base, trackSharedPage } from '@himenon/playwright-coverage-reporter/test';
+import type { Page } from '@playwright/test';
+
+export const test = base.extend<{}, { sharedPage: Page }>({
+  sharedPage: [
+    async ({ browser }, use, workerInfo) => {
+      const page = await browser.newPage();
+      const tracked = await trackSharedPage(page); // page.goto() より前に呼ぶ
+      await login(page);
+      await tracked?.mark(workerInfo); // ここまで（ログイン）を、どのテストケースにも対応付けない記録にする
+      await use(page);
+      await page.close();
+    },
+    { scope: 'worker' },
+  ],
+});
+```
+
+- `tracked.mark(workerInfo)` を呼ばない場合、フィクスチャの準備中の実行は、その worker で最初に実行されたテストケースの記録に入ります。
+- `beforeAll` の中で `trackSharedPage(page)` を呼んだ場合、最初のテストケースより前の実行は、自動フィクスチャがどのテストケースにも対応付けない記録として書きます。
+- 2 件目以降のテストケースでは、テストケースの終了から次のテストケースの終了までの実行（`afterAll` / `beforeAll` を含む）が、次のテストケースの記録に入ります。
+- 画面を遷移せずに操作だけを行ったテストケースには、テストケースの開始時に表示していた画面が「1 回開いた画面」として記録されます。
+- 最後のテストケースの終了から `page.close()` までの実行は記録しません。記録する場合は、`page.close()` の前に `await tracked?.mark(workerInfo)` を呼んでください。
+- 自動フィクスチャは、テストケースごとに `Profiler.takePreciseCoverage` を 1 回呼びます。2 回目以降の記録には、そのテストケースが実行した関数と、その関数の内側の関数だけを書きます。ページの遷移や再読み込みで読み込み直されたスクリプトについては、全部の関数を書きます。
+
+自動フィクスチャを使わずに、自分で区切ることもできます。
+
+| API                                                         | 用途                                                                                                                       |
+| :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
+| `handle.mark(testInfo)` / `markCoverage(handles, testInfo)` | 前回の記録からのカバレッジ・開いた画面・呼んだ API を `testInfo` のテストケースの記録として書き、同じ接続で計測を続ける    |
+| `markSharedPages(testInfo)`                                 | `trackSharedPage` で登録した全 Page を区切る。`@playwright/test` の `test` をそのまま使う構成で、`test.afterEach` から呼ぶ |
+| `sharedPageCoverageFixture`                                 | 自動フィクスチャの定義。独自の `base.extend(...)` へ足す                                                                   |
+| `stopCoverage` の後の `startCoverage(page)`                 | 同じ Page に対して、新しい接続で計測を始め直す                                                                             |
 
 ## パッケージ単体の開発コマンド
 

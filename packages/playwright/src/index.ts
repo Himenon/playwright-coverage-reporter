@@ -1,5 +1,14 @@
 export { CoverageReporter, toTestResultRecord, withCoverageReporter, default } from './reporter.js';
-export { coverageFixture, startContextCoverage, startCoverage, stopCoverage } from './fixture.js';
+export {
+  coverageFixture,
+  markCoverage,
+  markSharedPages,
+  sharedPageCoverageFixture,
+  startContextCoverage,
+  startCoverage,
+  stopCoverage,
+  trackSharedPage,
+} from './fixture.js';
 export type {
   ContextCoverageHandle,
   CoverageHandle,

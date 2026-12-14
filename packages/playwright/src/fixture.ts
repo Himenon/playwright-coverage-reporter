@@ -11,7 +11,15 @@ import {
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { constants as zlibConstants, crc32, createDeflateRaw, type DeflateRaw } from 'node:zlib';
 import { test as base, expect } from '@playwright/test';
-import type { BrowserContext, CDPSession, Frame, Page, Request, TestInfo } from '@playwright/test';
+import type {
+  BrowserContext,
+  CDPSession,
+  Fixtures,
+  Frame,
+  Page,
+  Request,
+  TestInfo,
+} from '@playwright/test';
 import type {
   BrowserCoverageOptions,
   ScriptSourceMode,
@@ -19,6 +27,7 @@ import type {
   StreamRecord,
   StreamRequest,
   StreamTest,
+  V8Function,
   V8ScriptCoverage,
 } from './types.js';
 
@@ -68,6 +77,29 @@ export interface CoverageHandle {
   requests: Map<string, number>;
   /** Removes the page listeners registered for per-test recording. */
   detachPerTestListeners: () => void;
+  /**
+   * Writes the coverage, opened screens and called APIs collected since the previous `mark`
+   * (or since `startCoverage`) as one record, then keeps collecting on the same CDP session.
+   * Pass Playwright's `TestInfo` to store the record for that test case. Pass `workerInfo`
+   * (no `titlePath` / `file`) to store it without a test case, e.g. for the login steps of a
+   * worker-scoped fixture.
+   */
+  mark: (testInfo: CoverageTestInfo) => Promise<void>;
+  /** Script IDs whose complete function list this handle has already written. */
+  emittedScriptIds: Set<string>;
+  /** Source hash and source map URL per script ID, so `mark` does not read script sources again. */
+  scriptSources: Map<string, { sourceHash?: string; sourceMapUrl?: string }>;
+  /** State of the span between two records of this handle. */
+  segment: {
+    /** True once the main frame navigated in the current span. */
+    navigated: boolean;
+    /** `<origin>|<pathname>` of the main frame when the current span began (set by `mark`). */
+    startKey?: string;
+  };
+  /** True once `mark` or `stopCoverage` wrote (or tried to write) a record of this handle. */
+  flushed: boolean;
+  /** True after `stopCoverage` detached the CDP session. */
+  stopped: boolean;
 }
 
 /**
@@ -80,6 +112,11 @@ export interface ContextCoverageHandle {
   newPage: () => Promise<Page>;
   /** Explicitly attaches CDP coverage to an existing page and awaits readiness. */
   track: (page: Page) => Promise<CoverageHandle | null>;
+  /**
+   * Writes one record for everything the tracked pages collected since the previous `mark`,
+   * and keeps collecting. See `CoverageHandle.mark`.
+   */
+  mark: (testInfo: CoverageTestInfo) => Promise<void>;
   /** Waits for any pending attachments, collects coverage from all tracked pages, and writes JSONL. */
   stop: (testInfo: CoverageTestInfo) => Promise<void>;
 }
@@ -104,6 +141,8 @@ const fetchedScriptCache = new Map<
 >();
 const workerGzipWriters = new Map<string, WorkerGzipWriter>();
 const pageCoveragePromises = new WeakMap<Page, Promise<CoverageHandle | null>>();
+/** Handles registered by `trackSharedPage`: pages shared by several test cases of this worker. */
+const sharedPageHandles = new Set<CoverageHandle>();
 let exitHookRegistered = false;
 let missingTitleHintShown = false;
 
@@ -146,11 +185,13 @@ function attachPerTestListeners(
   page: Page,
   navigations: Map<string, number>,
   requests: Map<string, number>,
+  segment: { navigated: boolean },
 ): () => void {
   const onNavigated = (frame: Frame): void => {
     if (frame !== page.mainFrame()) {
       return;
     }
+    segment.navigated = true;
     const key = toOriginPathKey(frame.url());
     if (key) {
       incrementCount(navigations, key);
@@ -234,11 +275,18 @@ function buildStreamTest(testInfo: CoverageTestInfo): StreamTest | undefined {
 function collectPerTestCounts(
   handles: CoverageHandle[],
   origins: Set<string> | undefined,
+  executedHandles: Set<CoverageHandle>,
 ): { navigations: StreamNavigation[]; requests: StreamRequest[] } {
   const navigationCounts = new Map<string, number>();
   const requestCounts = new Map<string, number>();
   for (const h of handles) {
-    for (const [key, count] of h.navigations) {
+    const visits = new Map<string, number>(h.navigations);
+    // A page shared by several test cases may already show a screen when the test case begins.
+    // When the test case executed code there without navigating, that screen counts as opened once.
+    if (h.segment.startKey && !h.segment.navigated && executedHandles.has(h)) {
+      visits.set(h.segment.startKey, 1);
+    }
+    for (const [key, count] of visits) {
       const { origin, path } = splitOriginPathKey(key);
       if (!origins || origins.has(origin)) {
         navigationCounts.set(path, (navigationCounts.get(path) ?? 0) + count);
@@ -522,6 +570,7 @@ async function fetchExternalSourceMap(
  * Pass `{ sourceMode: 'fetch' | 'disk', detailed: false }` (or configure `browser` in `withCoverageReporter`)
  * to skip `Debugger.enable` and/or use lightweight function-level V8 coverage.
  * Safe to call multiple times for the same page: concurrent callers await the same attachment.
+ * After `stopCoverage`, calling it again for the same page attaches a new CDP session and starts over.
  * Returns `null` on non-Chromium browsers (Firefox / WebKit).
  */
 export function startCoverage(
@@ -539,8 +588,9 @@ export function startCoverage(
       const scriptMeta = new Map<string, { url: string; sourceMapUrl?: string }>();
       const navigations = new Map<string, number>();
       const requests = new Map<string, number>();
+      const segment: CoverageHandle['segment'] = { navigated: false };
       const detachPerTestListeners = isPerTestEnabled()
-        ? attachPerTestListeners(page, navigations, requests)
+        ? attachPerTestListeners(page, navigations, requests, segment)
         : (): void => {};
 
       if (sourceMode === 'debugger') {
@@ -564,7 +614,7 @@ export function startCoverage(
         detailed,
       });
 
-      return {
+      const handle: CoverageHandle = {
         cdp,
         page,
         scriptMeta,
@@ -573,7 +623,14 @@ export function startCoverage(
         navigations,
         requests,
         detachPerTestListeners,
+        mark: (testInfo: CoverageTestInfo): Promise<void> => markCoverage(handle, testInfo),
+        emittedScriptIds: new Set<string>(),
+        scriptSources: new Map<string, { sourceHash?: string; sourceMapUrl?: string }>(),
+        segment,
+        flushed: false,
+        stopped: false,
       };
+      return handle;
     } catch {
       pageCoveragePromises.delete(page);
       // Non-Chromium browsers (Firefox / WebKit) do not support CDP V8 coverage.
@@ -584,16 +641,57 @@ export function startCoverage(
   return promise;
 }
 
+/**
+ * Returns the functions a follow-up record of an already written script has to carry: every
+ * function that ran since the previous record, plus every function nested inside one of them.
+ *
+ * `Profiler.takePreciseCoverage` resets the counters, so a later record of the same script
+ * lists mostly functions with count 0. A function is dropped only when its own count and the
+ * count of every enclosing function are 0: no kept range then spans its bytes, so the Go merger
+ * adds nothing for those bytes, exactly as it would for the explicit zeros.
+ */
+function selectExecutedFunctions(functions: V8Function[]): V8Function[] {
+  const order: number[] = [];
+  for (let i = 0; i < functions.length; i++) {
+    if (functions[i].ranges.length > 0) {
+      order.push(i);
+    }
+  }
+  // Outer functions first: by start offset, then widest first.
+  order.sort((a: number, b: number): number => {
+    const ra = functions[a].ranges[0];
+    const rb = functions[b].ranges[0];
+    return ra.startOffset - rb.startOffset || rb.endOffset - ra.endOffset;
+  });
+  const keep = new Set<number>();
+  const enclosing: Array<{ end: number; executed: boolean }> = [];
+  for (const i of order) {
+    const r0 = functions[i].ranges[0];
+    while (enclosing.length > 0 && enclosing[enclosing.length - 1].end <= r0.startOffset) {
+      enclosing.pop();
+    }
+    const insideExecuted = enclosing.length > 0 && enclosing[enclosing.length - 1].executed;
+    const executed = insideExecuted || r0.count > 0;
+    if (executed) {
+      keep.add(i);
+    }
+    enclosing.push({ end: r0.endOffset, executed });
+  }
+  return functions.filter((_fn: V8Function, i: number): boolean => keep.has(i));
+}
+
 async function collectFromSession(
   tracked: CoverageHandle,
   baseStreamPath: string,
-): Promise<{ scripts: V8ScriptCoverage[]; ok: boolean }> {
+  detach: boolean,
+): Promise<{ scripts: V8ScriptCoverage[]; ok: boolean; executed: boolean }> {
   try {
     const pageUrl = tracked.page.url();
     const { result } = (await tracked.cdp.send('Profiler.takePreciseCoverage')) as {
       result: V8ScriptCoverage[];
     };
     const enriched: V8ScriptCoverage[] = [];
+    let executed = false;
     for (const sc of result) {
       if (
         !sc.url ||
@@ -608,11 +706,31 @@ async function collectFromSession(
         continue;
       }
 
+      // The first record of a script carries its complete function list. Later records of the
+      // same handle (after `mark`) carry only what ran since, and skip scripts where nothing ran.
+      let functions: V8Function[] = sc.functions;
+      if (tracked.emittedScriptIds.has(sc.scriptId)) {
+        functions = selectExecutedFunctions(sc.functions);
+        if (functions.length === 0) {
+          continue;
+        }
+        executed = true;
+      } else if (tracked.flushed && !executed) {
+        executed = sc.functions.some(
+          (fn: V8Function): boolean => fn.ranges.length > 0 && fn.ranges[0].count > 0,
+        );
+      }
+      tracked.emittedScriptIds.add(sc.scriptId);
+
       let source: string | undefined;
       let sourceHash: string | undefined;
       let mapUrl: string | undefined;
 
-      if (tracked.sourceMode === 'debugger') {
+      const known = tracked.scriptSources.get(sc.scriptId);
+      if (known) {
+        sourceHash = known.sourceHash;
+        mapUrl = known.sourceMapUrl;
+      } else if (tracked.sourceMode === 'debugger') {
         const meta = tracked.scriptMeta.get(sc.scriptId);
         mapUrl = meta?.sourceMapUrl;
         try {
@@ -668,8 +786,10 @@ async function collectFromSession(
         }
       }
 
+      tracked.scriptSources.set(sc.scriptId, { sourceHash, sourceMapUrl: mapUrl });
+
       let sourceMapRaw: string | undefined;
-      if (mapUrl && !mapUrl.startsWith('data:')) {
+      if (!known && mapUrl && !mapUrl.startsWith('data:')) {
         const mapKey = `${sc.url}|${sourceHash ?? ''}|${mapUrl}`;
         if (claimOnce(emittedMapKeys, baseStreamPath, '.map-markers', mapKey)) {
           sourceMapRaw = await fetchExternalSourceMap(sc.url, mapUrl);
@@ -679,21 +799,23 @@ async function collectFromSession(
       enriched.push({
         scriptId: sc.scriptId,
         url: sc.url,
-        functions: sc.functions,
+        functions,
         source,
         sourceHash,
         sourceMapUrl: mapUrl,
         sourceMapRaw,
       });
     }
-    await tracked.cdp.detach().catch(() => {});
-    return { scripts: enriched, ok: true };
+    if (detach) {
+      await tracked.cdp.detach().catch(() => {});
+    }
+    return { scripts: enriched, ok: true, executed };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(
       `[pwcov] Failed to collect CDP coverage from page (${tracked.page.url()}): ${msg}`,
     );
-    return { scripts: [], ok: false };
+    return { scripts: [], ok: false, executed: false };
   }
 }
 
@@ -742,34 +864,53 @@ function formatMissingTitleHint(testInfo: CoverageTestInfo): string {
   return ' Pass `title` (and optionally `file`) in `testInfo` to display the test name.';
 }
 
-/**
- * Stops CDP V8 coverage on one or more `CoverageHandle`s and writes the collected
- * records to the per-worker CSR JSONL (or continuous `.jsonl.gz`) stream for `pwcov finalize`.
- * Must be called BEFORE `context.close()` / `page.close()`.
- */
-export async function stopCoverage(
-  handles: CoverageHandle | Array<CoverageHandle | null | undefined> | null | undefined,
-  testInfo: CoverageTestInfo,
-): Promise<void> {
-  const list = Array.isArray(handles) ? handles : handles ? [handles] : [];
-  const valid = list.filter((h): h is CoverageHandle => Boolean(h));
-  if (valid.length === 0) {
-    return;
-  }
+type CoverageHandleInput =
+  | CoverageHandle
+  | Array<CoverageHandle | null | undefined>
+  | null
+  | undefined;
 
+function toHandleList(handles: CoverageHandleInput): CoverageHandle[] {
+  const list = Array.isArray(handles) ? handles : handles ? [handles] : [];
+  return list.filter((h): h is CoverageHandle => Boolean(h) && !h?.stopped);
+}
+
+/**
+ * Takes the coverage collected by the handles since their previous record and writes it as one
+ * stream record. With `detach`, the CDP sessions are closed afterwards (`stopCoverage`);
+ * without it, the handles keep collecting and their per-test counters start over (`markCoverage`).
+ */
+async function writeCoverageRecord(
+  valid: CoverageHandle[],
+  testInfo: CoverageTestInfo,
+  detach: boolean,
+): Promise<void> {
   const baseStreamPath = getBaseStreamPath();
   const scripts: V8ScriptCoverage[] = [];
+  const executedHandles = new Set<CoverageHandle>();
   let succeededPages = 0;
   for (const h of valid) {
     const pageUrl = h.page.url();
-    const { scripts: collected, ok } = await collectFromSession(h, baseStreamPath);
+    const {
+      scripts: collected,
+      ok,
+      executed,
+    } = await collectFromSession(h, baseStreamPath, detach);
     if (ok) {
       succeededPages++;
-      if (collected.length === 0 && shouldWarnZeroScripts(pageUrl, testInfo)) {
+      if (executed) {
+        executedHandles.add(h);
+      }
+      // A later record of the same handle lists only what ran since the previous one, so an
+      // empty result is expected there. Only the first record of a handle is checked.
+      if (!h.flushed && collected.length === 0 && shouldWarnZeroScripts(pageUrl, testInfo)) {
         console.warn(
           `[pwcov] Collected 0 scripts from page (${pageUrl})${formatTestContext(testInfo)}. Coverage may have attached after navigation started; use \`await handle.newPage()\` or \`await startCoverage(page)\` before \`page.goto()\`.${formatMissingTitleHint(testInfo)}`,
         );
       }
+    } else {
+      // The page was closed or crashed: stop marking it at the end of every following test case.
+      sharedPageHandles.delete(h);
     }
     scripts.push(...collected);
   }
@@ -785,12 +926,30 @@ export async function stopCoverage(
   let streamTest: StreamTest | undefined;
   let perTestCounts: { navigations: StreamNavigation[]; requests: StreamRequest[] } | undefined;
   if (isPerTestEnabled()) {
-    for (const h of valid) {
-      h.detachPerTestListeners();
-    }
     streamTest = buildStreamTest(testInfo);
     if (streamTest) {
-      perTestCounts = collectPerTestCounts(valid, resolveRecordedOrigins(testInfo));
+      perTestCounts = collectPerTestCounts(
+        valid,
+        resolveRecordedOrigins(testInfo),
+        executedHandles,
+      );
+    }
+  }
+
+  for (const h of valid) {
+    h.flushed = true;
+    if (detach) {
+      h.stopped = true;
+      h.detachPerTestListeners();
+      sharedPageHandles.delete(h);
+      // Let a later `startCoverage(page)` attach a new CDP session instead of returning this handle.
+      pageCoveragePromises.delete(h.page);
+    } else {
+      // The next record of this handle starts from empty counters, on the screen shown now.
+      h.navigations.clear();
+      h.requests.clear();
+      h.segment.navigated = false;
+      h.segment.startKey = toOriginPathKey(h.page.url());
     }
   }
 
@@ -817,6 +976,95 @@ export async function stopCoverage(
       mkdirSync(dirname(targetPath), { recursive: true });
       appendFileSync(targetPath, line, 'utf8');
     }
+  }
+}
+
+/**
+ * Stops CDP V8 coverage on one or more `CoverageHandle`s and writes the collected
+ * records to the per-worker CSR JSONL (or continuous `.jsonl.gz`) stream for `pwcov finalize`.
+ * Must be called BEFORE `context.close()` / `page.close()`.
+ * Afterwards `startCoverage(page)` can be called again for the same page to start over.
+ */
+export async function stopCoverage(
+  handles: CoverageHandleInput,
+  testInfo: CoverageTestInfo,
+): Promise<void> {
+  const valid = toHandleList(handles);
+  if (valid.length === 0) {
+    return;
+  }
+  await writeCoverageRecord(valid, testInfo, true);
+}
+
+/**
+ * Writes what one or more `CoverageHandle`s collected since their previous record (coverage,
+ * opened screens, called APIs) as one record of `testInfo`, and keeps collecting on the same
+ * CDP sessions. Use it for a `Page` shared by several test cases (worker-scoped fixture,
+ * `beforeAll`): call it when a test case ends so each test case gets its own record.
+ *
+ * Passing an object without `titlePath` / `file` (such as `workerInfo`) stores the record
+ * without a test case; use that for steps that belong to no test case, e.g. a login performed
+ * while the fixture is being set up.
+ */
+export async function markCoverage(
+  handles: CoverageHandleInput,
+  testInfo: CoverageTestInfo,
+): Promise<void> {
+  const valid = toHandleList(handles);
+  if (valid.length === 0) {
+    return;
+  }
+  await writeCoverageRecord(valid, testInfo, false);
+}
+
+/**
+ * Starts coverage on a `Page` that several test cases share and registers it, so the `test`
+ * exported by this package (or `sharedPageCoverageFixture`) writes one record per test case:
+ * when a test case ends, everything the page collected since the previous record is stored
+ * for that test case.
+ *
+ * Call it right after the page is created. Steps that run before the first test case (login in
+ * a worker-scoped fixture) can be separated with `await handle.mark(workerInfo)`.
+ * Returns `null` on non-Chromium browsers (Firefox / WebKit).
+ */
+export async function trackSharedPage(
+  page: Page,
+  options?: StartCoverageOptions,
+): Promise<CoverageHandle | null> {
+  const handle = await startCoverage(page, options);
+  if (handle && !sharedPageHandles.has(handle)) {
+    sharedPageHandles.add(handle);
+    page.on('close', (): void => {
+      sharedPageHandles.delete(handle);
+    });
+  }
+  return handle;
+}
+
+/**
+ * Writes one record of `testInfo` for every page registered with `trackSharedPage`.
+ * `sharedPageCoverageFixture` calls it when a test case ends; call it from `test.afterEach`
+ * when that fixture is not used.
+ */
+export async function markSharedPages(testInfo: CoverageTestInfo): Promise<void> {
+  if (sharedPageHandles.size === 0) {
+    return;
+  }
+  await markCoverage([...sharedPageHandles], testInfo);
+}
+
+/**
+ * Writes, without a test case, what registered pages collected before any record was written
+ * for them (e.g. steps of a `beforeAll` hook), so it is not stored for the test case that
+ * is about to run.
+ */
+async function writeSharedPageSetupRecord(testInfo: CoverageTestInfo): Promise<void> {
+  if (!isPerTestEnabled()) {
+    return;
+  }
+  const unwritten = [...sharedPageHandles].filter((h: CoverageHandle): boolean => !h.flushed);
+  if (unwritten.length > 0) {
+    await markCoverage(unwritten, { project: testInfo.project });
   }
 }
 
@@ -864,6 +1112,12 @@ export async function startContextCoverage(
       return page;
     },
     track,
+    async mark(testInfo: CoverageTestInfo): Promise<void> {
+      if (pendingAttaches.length > 0) {
+        await Promise.allSettled(pendingAttaches);
+      }
+      await markCoverage(Array.from(handles), testInfo);
+    },
     async stop(testInfo: CoverageTestInfo): Promise<void> {
       context.off('page', onNewPage);
       if (pendingAttaches.length > 0) {
@@ -910,9 +1164,30 @@ export const coverageFixture = {
 };
 
 /**
+ * Automatic test-scoped fixture for pages registered with `trackSharedPage`: when a test case
+ * ends, it writes one record of that test case for every registered page. It does nothing while
+ * no page is registered. Merge it into a custom `base.extend(...)` setup, or use the `test`
+ * exported by this package, which already includes it.
+ */
+export const sharedPageCoverageFixture: Fixtures<{ pwcovSharedPageCoverage: void }> = {
+  pwcovSharedPageCoverage: [
+    // Playwright requires the first fixture argument to be an object destructuring pattern.
+    // oxlint-disable-next-line no-empty-pattern
+    async ({}, use: () => Promise<void>, testInfo: TestInfo): Promise<void> => {
+      await writeSharedPageSetupRecord(testInfo);
+      await use();
+      await markSharedPages(testInfo);
+    },
+    { auto: true },
+  ],
+};
+
+/**
  * Thin Playwright test fixture that captures CSR V8 precise coverage via CDP
  * and streams raw payloads tagged with `testInfo.project.name` to the Go core engine.
  */
-export const test = base.extend(coverageFixture);
+export const test = base
+  .extend(coverageFixture)
+  .extend<{ pwcovSharedPageCoverage: void }>(sharedPageCoverageFixture);
 
 export { expect };

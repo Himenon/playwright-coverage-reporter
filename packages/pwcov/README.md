@@ -88,7 +88,7 @@ pwcov merge \
 
 Prints the binary version.
 
-### `pwcov db build` / `pwcov db info` / `pwcov db query`
+### `pwcov db build` / `pwcov db info` / `pwcov db schema` / `pwcov db query`
 
 Builds and inspects the coverage map (a single SQLite file) from `.cov.gz` files recorded with `perTest` enabled. Coverage maps built from the same inputs are byte-identical.
 
@@ -98,6 +98,9 @@ pwcov db build --inputs "./all-shards/*.cov.gz" --out coverage-map.db
 
 # Show the snapshot, row counts and file size
 pwcov db info --db coverage-map.db
+
+# List the columns of every table and view (--format json|markdown|text)
+pwcov db schema --db coverage-map.db
 
 # Read-only SQL (a single statement starting with SELECT or WITH)
 pwcov db query --db coverage-map.db --format csv \
@@ -127,6 +130,10 @@ Shared flags: `--format json|markdown|text`, `--repo <application repository>` (
 | 2         | No match                                                                      |
 | 3         | Further behind than `--max-commits-behind`, or the commits cannot be compared |
 
+When the SQL of `db query` fails with `no such column`, the failure message points to `pwcov db schema`.
+
+`finalize --per-test` and `db build` print a warning with likely causes and fixes to stderr when the share of executed test cases (skipped ones excluded) that have a browser coverage record is below `--per-test-min-measured-ratio` (default 0.5; 0 turns the warning off).
+
 `db update` / `db prune` / `db verify` / `db pull` / `query duplicates` / `query lines` / `plan` / `report` are not implemented yet; they say so and exit with code 1.
 
 ## Coverage Map Schema
@@ -144,10 +151,12 @@ The schema version is 1 (`PRAGMA user_version`). Column lists and the JSON outpu
 | `coverage_totals`                  | Per-file totals and covered counts for lines, functions and branches                       |
 | `test_search`                      | Full-text search over title hierarchy, spec path and tags (FTS5, `trigram`)                |
 
-| View                    | Content                                                 |
-| :---------------------- | :------------------------------------------------------ |
-| `v_function_tests`      | function × test case                                    |
-| `v_route_tests`         | screen × test case                                      |
-| `v_api_tests`           | API × test case                                         |
-| `v_test_summary`        | Result and function / screen / API counts per test case |
-| `v_uncovered_functions` | Functions never executed                                |
+| View                    | Content                                                 | Columns                                                                                                                                                                                         |
+| :---------------------- | :------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v_function_tests`      | function × test case                                    | `file`, `function_id`, `function_name`, `start_line`, `end_line`, `test_id`, `test_title`, `spec_file`, `spec_line`, `project`, `origin`, `hits`, `confidence`                                  |
+| `v_route_tests`         | screen × test case                                      | `route`, `route_source_file`, `test_id`, `test_title`, `spec_file`, `spec_line`, `project`, `visits`                                                                                            |
+| `v_api_tests`           | API × test case                                         | `method`, `api`, `api_source_file`, `test_id`, `test_title`, `spec_file`, `spec_line`, `project`, `calls`                                                                                       |
+| `v_test_summary`        | Result and function / screen / API counts per test case | `test_id`, `test_title`, `spec_file`, `spec_line`, `project`, `tags`, `measured`, `last_snapshot_id`, `status`, `duration_ms`, `retries`, `function_count`, `route_count`, `api_endpoint_count` |
+| `v_uncovered_functions` | Functions never executed                                | `file`, `function_id`, `function_name`, `start_line`, `end_line`                                                                                                                                |
+
+The source file path column is named `file` in every view (not `file_path`). `pwcov db schema --db coverage-map.db` prints the tables, views and columns of the coverage map at hand.

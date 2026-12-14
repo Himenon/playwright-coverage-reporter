@@ -217,7 +217,8 @@ pnpm exec pwcov query covers --db coverage-map.db --route "/items/[id]"         
 pnpm exec pwcov query covers --db coverage-map.db --file src/lib/items.ts --symbol formatPrice
 pnpm exec pwcov query test   --db coverage-map.db --test "shows item details"      # functions / screens / APIs of a test case
 pnpm exec pwcov query symbol --db coverage-map.db --symbol formatPrice             # test cases that execute a function
-pnpm exec pwcov db query --db coverage-map.db --sql "SELECT * FROM v_uncovered_functions" --format csv
+pnpm exec pwcov db query --db coverage-map.db --sql "SELECT file, function_name FROM v_uncovered_functions" --format csv
+pnpm exec pwcov db schema --db coverage-map.db                                     # columns of every table and view
 ```
 
 - **Output formats**: `--format json|markdown|text`. JSON carries `schemaVersion` and returns `snapshot` (which commit was measured and when) and `freshness` before the results.
@@ -227,6 +228,9 @@ pnpm exec pwcov db query --db coverage-map.db --sql "SELECT * FROM v_uncovered_f
 - **Not implemented yet**: assertion recording, `pwcov plan`, `pwcov report diff|delta`, `query duplicates|lines`, `db update|prune|verify|pull`. `covers` returns test cases that pass through the target; it does not tell whether they verify it.
 
 **For coding agents**: before adding an E2E test, run `pwcov query covers --format json` for the target screen, function, or API. When existing test cases are returned, read the returned spec file and line before deciding whether a new test is needed. Exit code `2` means no existing test case passes through the target.
+
+- **One page shared by several test cases** (worker-scoped fixture / `beforeAll`): register the page with `trackSharedPage(page)` so its records are split when each test case ends. Without it, almost no record is attributed to a test case. See [packages/playwright/README.md](./packages/playwright/README.md#5-one-page-shared-by-several-test-cases-worker-scoped-fixture--beforeall).
+- **Few test cases with a browser coverage record**: below 50% of the executed test cases (`perTest.minMeasuredRatio`), `pwcov` prints a warning with likely causes and fixes.
 
 See [packages/pwcov/README.md](./packages/pwcov/README.md#coverage-map-schema) for the tables and views.
 

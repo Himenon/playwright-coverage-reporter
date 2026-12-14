@@ -100,11 +100,11 @@ flowchart TB
 
 ### 3.2 コンポーネント役割分担
 
-| コンポーネント                              | 実装言語                                                                                 | 役割                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| :------------------------------------------ | :--------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`@himenon/playwright-coverage-reporter`** | TypeScript                                                                               | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go バイナリ実行）<br/>③ `optionalDependencies`（`@himenon/playwright-coverage-reporter-<os>-<arch>` 6 プラットフォーム）経由で Go バイナリを透過解決する `pwcov` CLI ラッパー<br/>④ `perTest` 有効時のみ: テストケースの識別情報（spec の位置・タイトルの階層・タグ・注釈）、メインフレームの遷移先のパス、fetch / XHR のメソッドとパス、テストケースの最終の結果を Go へ渡す      |
-| **`pwcov` (Core Engine)**                   | Go（外部依存は SQLite ドライバ `modernc.org/sqlite` とその間接依存のみ。cgo は使わない） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成<br/>⑦ カバレッジマップ（SQLite）の作成と問い合わせ（`pwcov db ...` / `pwcov query ...`） |
-| **Report Viewer UI**                        | TypeScript (軽量 SPA / Go `embed`)                                                       | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト）                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| コンポーネント                              | 実装言語                                                                                 | 役割                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| :------------------------------------------ | :--------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@himenon/playwright-coverage-reporter`** | TypeScript                                                                               | ① Playwright カスタム Fixture（ブラウザ `CDPSession` による CSR V8 カバレッジ取得）<br/>② Playwright カスタム Reporter（Playwright `project` 名・Shard 情報管理、Go バイナリ実行）<br/>③ `optionalDependencies`（`@himenon/playwright-coverage-reporter-<os>-<arch>` 6 プラットフォーム）経由で Go バイナリを透過解決する `pwcov` CLI ラッパー<br/>④ `perTest` 有効時のみ: テストケースの識別情報（spec の位置・タイトルの階層・タグ・注釈）、メインフレームの遷移先のパス、fetch / XHR のメソッドとパス、テストケースの最終の結果を Go へ渡す<br/>⑤ 複数のテストケースが共有する Page の記録を、テストケースごとに区切って Go へ渡す（`handle.mark` / `trackSharedPage`） |
+| **`pwcov` (Core Engine)**                   | Go（外部依存は SQLite ドライバ `modernc.org/sqlite` とその間接依存のみ。cgo は使わない） | ① Node.js `--inspect` ポートへの RFC 6455 CDP Client 接続と `NODE_V8_COVERAGE` ファイル取り込み<br/>② ユニークチャンク単位の V8 バイト区間オンメモリマージ<br/>③ 並列 SourceMap v3 VLQ デコードおよび Monorepo / Next.js パス正規化<br/>④ Monorepo パッケージ自動検出と全ソース走査（0% 未実行ファイル検出・Canonical AST 構築）<br/>⑤ Gzip 圧縮 Shard IR（`.cov.gz`）出力と高速 Shard マージ<br/>⑥ HTML / Markdown / JSON / LCOV / Cobertura レポート生成<br/>⑦ カバレッジマップ（SQLite）の作成と問い合わせ（`pwcov db ...` / `pwcov query ...`）                                                                                                                        |
+| **Report Viewer UI**                        | TypeScript (軽量 SPA / Go `embed`)                                                       | インタラクティブな静的 HTML レポート UI（全体・パッケージ別・Playwright Project 別切替、コードハイライト）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ---
 
@@ -459,6 +459,7 @@ export default defineConfig({
         routes: ['/items/[id]'], // Next.js の app/ と pages/ は自動で読み取るため、ほかのフレームワーク向け
         apiRoutes: ['/api/items/[id]'],
         origins: ['http://localhost:4000'], // use.baseURL と違うオリジンの API サーバーも記録する場合
+        minMeasuredRatio: 0.5, // ブラウザ側の記録を持つテストケースの割合がこの値を下回ると警告する（既定 0.5、0 で警告しない）
       },
     }),
   ],
@@ -502,13 +503,14 @@ pwcov merge \
 # カバレッジマップの作成と問い合わせ（perTest を有効にして計測した .cov.gz が入力）
 pwcov db build --inputs "./all-shard-artifacts/*.cov.gz" --out "./coverage-map.db"
 pwcov db info  --db "./coverage-map.db"
+pwcov db schema --db "./coverage-map.db"   # 表とビューの列名の一覧
 pwcov query covers --db "./coverage-map.db" --route "/items/[id]" --format json
 pwcov query test   --db "./coverage-map.db" --test "詳細を表示する"
 pwcov query symbol --db "./coverage-map.db" --file "src/lib/items.ts" --symbol "formatPrice"
 pwcov db query --db "./coverage-map.db" --sql "SELECT * FROM v_uncovered_functions" --format csv
 ```
 
-`pwcov finalize` は `perTest` 用に `--per-test`、`--test-results <JSONL>`（繰り返し可）、`--tests-root <dir>`、`--route-pattern <pattern>`（繰り返し可）、`--api-pattern <pattern>`（繰り返し可）、`--meta key=value`（繰り返し可）を受け取る。Reporter は `perTest` 有効時にこれらを自動で渡し、Shard に分けない実行でも `.pwcov/shards/local.cov.gz` を出力する。
+`pwcov finalize` は `perTest` 用に `--per-test`、`--test-results <JSONL>`（繰り返し可）、`--tests-root <dir>`、`--route-pattern <pattern>`（繰り返し可）、`--api-pattern <pattern>`（繰り返し可）、`--meta key=value`（繰り返し可）、`--per-test-min-measured-ratio <0〜1>`（既定 0.5）を受け取る。Reporter は `perTest` 有効時にこれらを自動で渡し、Shard に分けない実行でも `.pwcov/shards/local.cov.gz` を出力する。
 
 ---
 
@@ -601,7 +603,7 @@ Playwright の実行（shard ごと、perTest 有効）
 | 推定 | `estimated` | サーバー側で、同じ時間帯に複数のテストケースが動いていた実行（段階 5 で実装。段階 1 では出現しない） |
 | 不明 | `unknown`   | 実行されたが、どのテストケースが実行したかを区別できない実行                                         |
 
-段階 1 では、サーバー側（`collect-cdp` と `NODE_V8_COVERAGE`）の実行と、テストケースの識別情報なしで書かれたブラウザ側の記録（worker 単位のフィクスチャで `titlePath` と `file` を渡さない `stopCoverage`）は、どのテストケースにも対応付けない。該当する関数は `functions.csr_hits` / `ssr_hits` に実行回数が入り、`query symbol` が `unattributed`（確度 `unknown`）として返す。
+段階 1 では、サーバー側（`collect-cdp` と `NODE_V8_COVERAGE`）の実行と、テストケースの識別情報なしで書かれたブラウザ側の記録（`titlePath` と `file` を渡さない `stopCoverage` / `mark`。フィクスチャの準備中のログインなど）は、どのテストケースにも対応付けない。複数のテストケースが共有する Page の記録をテストケースごとに区切る方法は 11.9 を参照。該当する関数は `functions.csr_hits` / `ssr_hits` に実行回数が入り、`query symbol` が `unattributed`（確度 `unknown`）として返す。
 
 ### 11.2 スキーマ（スキーマのバージョン 1）
 
@@ -623,7 +625,15 @@ Playwright の実行（shard ごと、perTest 有効）
 | `coverage_totals`                | `snapshot_id`, `file_id`, `lines_total`, `lines_covered`, `functions_total`, `functions_covered`, `branches_total`, `branches_covered`                                             | ファイルごとの母数と実行済みの数                                             |
 | `test_search`（FTS5、`trigram`） | `title`（タイトルの階層）, `spec_file`, `tags`。`rowid` は `tests.id`                                                                                                              | キーワードでの検索                                                           |
 
-ビュー: `v_function_tests`（関数 × テストケース）、`v_route_tests`（画面 × テストケース）、`v_api_tests`（API × テストケース）、`v_test_summary`（テストケースごとの結果と件数）、`v_uncovered_functions`（一度も実行されていない関数）。
+| ビュー                  | 内容                         | 列                                                                                                                                                                                              |
+| :---------------------- | :--------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v_function_tests`      | 関数 × テストケース          | `file`, `function_id`, `function_name`, `start_line`, `end_line`, `test_id`, `test_title`, `spec_file`, `spec_line`, `project`, `origin`, `hits`, `confidence`                                  |
+| `v_route_tests`         | 画面 × テストケース          | `route`, `route_source_file`, `test_id`, `test_title`, `spec_file`, `spec_line`, `project`, `visits`                                                                                            |
+| `v_api_tests`           | API × テストケース           | `method`, `api`, `api_source_file`, `test_id`, `test_title`, `spec_file`, `spec_line`, `project`, `calls`                                                                                       |
+| `v_test_summary`        | テストケースごとの結果と件数 | `test_id`, `test_title`, `spec_file`, `spec_line`, `project`, `tags`, `measured`, `last_snapshot_id`, `status`, `duration_ms`, `retries`, `function_count`, `route_count`, `api_endpoint_count` |
+| `v_uncovered_functions` | 一度も実行されていない関数   | `file`, `function_id`, `function_name`, `start_line`, `end_line`                                                                                                                                |
+
+ビューの `test_id` は、テストケースの安定した ID（`tests.stable_id`）である。ビューの `file` は、Monorepo ルート相対のソースファイルのパス（`source_files.path`）である。
 
 結合の例:
 
@@ -657,6 +667,7 @@ WHERE tr.route_id IS NULL;
 | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pwcov db build --inputs "<glob>" --out <db> [--root <アプリのルート>] [--include] [--exclude] [--granularity function]`                                                     | `.cov.gz` を結合し、カバレッジマップを新しく作る。`--root` を渡すと、どの入力にもないソースファイルを 0% のファイルとして足す。出力先には一時ファイル `<db>.building` を経由して書く |
 | `pwcov db info --db <db> [--format json\|text]`                                                                                                                              | スナップショット、各表の行数、ファイルの容量、スナップショットごとのテストケースの件数を表示する                                                                                     |
+| `pwcov db schema --db <db> [--format json\|markdown\|text]`                                                                                                                  | 表とビューの名前と列名を、カバレッジマップ自身から読み取って表示する（全文検索用に SQLite が作る内部の表 `test_search_*` は表示しない）                                              |
 | `pwcov db query --db <db> --sql "<SELECT 文>" [--format json\|csv\|table]`                                                                                                   | 読み取り専用の SQL。`SELECT` または `WITH` で始まる 1 文だけを受け付け、接続は `mode=ro` と `query_only` で開く                                                                      |
 | `pwcov query covers --db <db> [--route] [--file] [--symbol] [--api] [--text] [--limit 20]`                                                                                   | 指定した画面・ファイル・関数・API・キーワードを通るテストケースの一覧。複数の条件は AND                                                                                              |
 | `pwcov query test --db <db> --test "<ID・ID の先頭 4 文字以上・タイトルまたは spec パスの一部>" [--limit 5] [--function-limit 100] [--common-threshold 0.8] [--show-common]` | テストケース → 実行したファイルと関数、開いた画面、呼んだ API                                                                                                                        |
@@ -671,6 +682,8 @@ WHERE tr.route_id IS NULL;
 - **`--text`**: 空白区切りの各語を AND で検索する。3 文字以上の語は FTS5 の `trigram` 索引、2 文字以下の語は `LIKE`。
 - **`covers` の並び順**: `specificity` の降順。`specificity` は「対象の関数ごとの `1 / その関数を実行するテストケースの件数` の合計」に、「そのテストケースの画面の訪問のうち対象の画面が占める割合」と「API の呼び出しのうち対象の API が占める割合」を足した値。
 - **`query test` の共通の関数の折りたたみ**: 計測済みのテストケースが 5 件以上あるとき、計測済みのテストケースの `--common-threshold` 以上の割合が実行する関数は一覧から外し、件数（`commonFolded`）だけを返す。
+- **`db query` の列名の誤り**: SQL が `no such column` または `no such table` で失敗したとき、`pwcov db schema --db <db>` を案内する文を失敗の理由に足す。
+- **`db build` の `--per-test-min-measured-ratio`**: `finalize` と同じ警告（11.10）を、結合後のテストケースに対して出す。
 
 ### 11.5 出力と終了コード
 
@@ -742,4 +755,30 @@ JSON の文書はバージョン（`schemaVersion` = 1）を持つ。`query` の
 
 未実装のサブコマンド（`db update` / `db prune` / `db verify` / `db pull` / `query duplicates` / `query lines` / `plan` / `report`）は、未実装であることを示して終了コード 1 で終了する。
 
-段階 1 で `freshness` が返すのはコミット数だけで、変更された関数の件数は返さない（本体のハッシュを保存する段階 2 で追加する）。複数のテストケースが 1 つの Page を共有する構成向けに、テストケースの開始と終了でカバレッジを区切る API（`handle.mark(testInfo)`）も段階 1 にはない。
+段階 1 で `freshness` が返すのはコミット数だけで、変更された関数の件数は返さない（本体のハッシュを保存する段階 2 で追加する）。
+
+### 11.9 複数のテストケースが共有する Page
+
+worker 単位のフィクスチャや `beforeAll` で作った 1 つの Page を複数のテストケースが使う構成では、テストケースの終了ごとに記録を区切る。
+
+| API                                                                    | 内容                                                                                                                                                                                                 |
+| :--------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handle.mark(testInfo)` / `markCoverage(handles, testInfo)`            | `Profiler.takePreciseCoverage` を呼び、前回の記録からのカバレッジ・開いた画面・呼んだ API を `testInfo` のテストケースの 1 行として書く。CDP の接続は切らず、画面と API の集計を空にして計測を続ける |
+| `trackSharedPage(page)`                                                | Page の計測を始め、共有する Page として worker のプロセス内に登録する。Page が閉じられると登録を外す                                                                                                 |
+| `sharedPageCoverageFixture`（`test` に組み込み済みの自動フィクスチャ） | テストケースの終了時に、登録済みの全 Page を `mark(testInfo)` する。登録済みの Page がない場合は何もしない                                                                                           |
+| `markSharedPages(testInfo)`                                            | 自動フィクスチャを使わない構成で、`test.afterEach` から呼ぶ                                                                                                                                          |
+| `stopCoverage` の後の `startCoverage(page)`                            | `stopCoverage` が Page と接続の対応を消すため、新しい CDP の接続で計測を始め直す                                                                                                                     |
+
+- **カウンタの扱い**: `Profiler.takePreciseCoverage` は V8 の実行回数のカウンタを 0 に戻す。したがって `mark` が書く 1 行は、前回の記録からの差分である。
+- **準備の記録**: `titlePath` と `file` を持たない値（`workerInfo` など）を `mark` に渡した行は、どのテストケースにも対応付けない。フィクスチャの準備中のログインは `await handle.mark(workerInfo)` で区切る。自動フィクスチャは、テストケースの開始時に、まだ 1 行も書いていない登録済みの Page（`beforeAll` で登録した Page）の実行を、どのテストケースにも対応付けない行として書く。worker 単位のフィクスチャの準備は自動フィクスチャの開始より後に実行されるため、`mark(workerInfo)` を呼ばない場合、準備中の実行は最初のテストケースの行に入る。
+- **テストケースの間の実行**: 2 件目以降のテストケースの開始時には取得を行わない。テストケースの終了から次のテストケースの終了までの実行（`afterAll` / `beforeAll` を含む）は、次のテストケースの行に入る。
+- **開始時の画面**: 前回の `mark` の後にメインフレームが遷移せず、かつ関数が 1 件以上実行された Page については、`mark` の時点で表示していた画面を「1 回開いた」として次の行に入れる。関数が 1 件も実行されなかった Page の画面は入れない。
+- **2 回目以降の行の内容**: 同じ接続で 2 回目以降に書くスクリプトの行には、「実行回数が 1 以上の関数」と「実行回数が 1 以上の関数の内側にある関数」だけを入れ、該当する関数が 1 件もないスクリプトは行に入れない。スクリプトの 1 回目の行には全部の関数を入れる。スクリプトの本文とハッシュは 1 回目の行のときだけ読む。ページの遷移や再読み込みで読み込み直されたスクリプトは、V8 が新しいスクリプトとして扱い、スクリプト全体を包む関数が実行されるため、その行には全部の関数が入る。
+  - 省く条件は「自分の実行回数が 0 で、外側の全部の関数の実行回数も 0」である。この条件の関数の区間は、行に残るどの区間にも含まれないため、`merger` が区間ごとに加算する値は、省かない場合（0 を加算）と一致する。
+  - 実行された関数の内側にある実行回数 0 の関数は省かない。省くと `merger.FlattenScriptRanges` が内側の関数の区間に外側の関数の実行回数を割り当てるためである。
+- **`perTest` を有効にしない場合**: `mark` はテストケースの項目のない行を書く。自動フィクスチャは、テストケースの開始時の取得を行わない。
+- **制約**: 最後のテストケースの終了から `page.close()` までの実行は記録しない。記録する場合は、`page.close()` の前に `mark(workerInfo)` または `stopCoverage` を呼ぶ。
+
+### 11.10 ブラウザ側の記録を持つテストケースが少ないときの警告
+
+`finalize --per-test` と `db build` は、実行したテストケース（`skipped` を除く）のうちブラウザ側の記録を持つテストケースの割合が `--per-test-min-measured-ratio`（既定 0.5、`perTest.minMeasuredRatio` で設定、0 で警告しない）を下回ると、標準エラーへ警告を出す。警告は、件数と割合、テストケースの項目なしで書かれたブラウザ側の行の件数（`finalize` のみ。診断行の `recordsWithoutTest`）、原因の候補ごとの対処（Page を共有する構成は `trackSharedPage` または `handle.mark(testInfo)`、`titlePath` と `file` のない `stopCoverage` は `TestInfo` を渡す、Page を開かないテストケースが大半の構成はしきい値を下げる）を含む。
