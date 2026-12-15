@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.2](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.7.1...@himenon/playwright-coverage-reporter-v0.7.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* name the source files the scanner stops on instead of crashing ([8639913](https://github.com/Himenon/playwright-coverage-reporter/commit/86399130bc61362c0c453525a97e3399c1d3f3e2))
+* stop the source scan from crashing on multi-line object return types ([dd2a309](https://github.com/Himenon/playwright-coverage-reporter/commit/dd2a3097f050c25f2b7838f0550584e20182f1ad))
+
 ## [0.7.1](https://github.com/Himenon/playwright-coverage-reporter/compare/@himenon/playwright-coverage-reporter-v0.7.0...@himenon/playwright-coverage-reporter-v0.7.1) (2026-12-14)
 
 
