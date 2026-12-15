@@ -133,6 +133,52 @@ class Repository {
 		}, "関数の一覧")
 	})
 
+	t.Run("戻り値の型が複数行のオブジェクト型で、型を閉じる行に本体の `{` がある function 宣言は、走査が止まらず 1 つの関数として見つかる", func(t *testing.T) {
+		src := `function resolveCoverageOptions(options?: StartCoverageOptions): {
+  detailed: boolean;
+} {
+  return { detailed: true };
+}
+`
+		fc := ScanSource("src/options.ts", "root", []byte(src))
+
+		testutil.DeepEqual(t, executableLineNumbers(fc), []int{1, 4}, "実行できる行")
+		testutil.DeepEqual(t, functionShapes(fc), []functionShape{
+			{Name: "resolveCoverageOptions", StartLine: 1, HeadEndLine: 3, EndLine: 5, DeclLine: true, EndKnown: true},
+		}, "関数の一覧")
+	})
+
+	t.Run("戻り値の型が複数行のオブジェクト型で、型を閉じる行に `=>` がある矢印関数は、型の行を実行できる行に数えない", func(t *testing.T) {
+		src := `export const toEntry = (value: string): {
+  key: string;
+} => {
+  return { key: value };
+};
+`
+		fc := ScanSource("src/entry.ts", "root", []byte(src))
+
+		testutil.DeepEqual(t, executableLineNumbers(fc), []int{1, 4}, "実行できる行")
+		testutil.DeepEqual(t, functionShapes(fc), []functionShape{
+			{Name: "toEntry", StartLine: 1, HeadEndLine: 3, EndLine: 5, DeclLine: true, EndKnown: true},
+		}, "関数の一覧")
+	})
+
+	t.Run("引数が複数行にまたがり、戻り値の型が `T & {` から始まる複数行の型の矢印関数も、走査が止まらず 1 つの関数として見つかる", func(t *testing.T) {
+		src := `const fnA = (
+): T & {
+  propA: X;
+} => {
+  return build();
+};
+`
+		fc := ScanSource("src/fnA.ts", "root", []byte(src))
+
+		testutil.DeepEqual(t, executableLineNumbers(fc), []int{1, 5}, "実行できる行")
+		testutil.DeepEqual(t, functionShapes(fc), []functionShape{
+			{Name: "fnA", StartLine: 1, HeadEndLine: 4, EndLine: 6, DeclLine: true, EndKnown: true},
+		}, "関数の一覧")
+	})
+
 	t.Run("引数が複数行にまたがる関数の呼び出しは関数として扱わず、引数の行は実行できる行のまま残る", func(t *testing.T) {
 		src := `const total = sum(
   first,

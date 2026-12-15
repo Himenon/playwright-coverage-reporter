@@ -120,42 +120,47 @@ func shapeAfterParams(lines []string, closePos textPos) (funcShape, bool, bool) 
 	}
 
 	// Return type annotation: skip the type until `=>` or the body `{` at bracket depth 0.
+	// p walks the text one byte at a time; the line is read again at every step because an object
+	// type (`): {` ... `} {`) moves p to the line where the type closes.
 	depth := 0
 	p.col++
 	for p.idx < len(lines) && p.idx <= limit {
 		line := lines[p.idx]
-		for ; p.col < len(line); p.col++ {
-			ch := line[p.col]
-			switch {
-			case ch == '=' && p.col+1 < len(line) && line[p.col+1] == '>':
-				if depth == 0 {
-					return shapeFromArrow(lines, p), true, true
-				}
-				p.col++ // `=>` inside a function type: skip the `>` so it is not read as a closer
-			case ch == '(' || ch == '[' || ch == '<':
-				depth++
-			case ch == ')' || ch == ']' || ch == '>':
-				depth--
-			case ch == '{' && depth == 0:
-				// `{` is either an object type (`): { a: string } =>`) or the body.
-				typeEnd, ok := matchCloser(lines, p, limit)
-				if !ok {
-					return funcShape{}, false, false
-				}
-				after, ok := nextNonSpace(lines, textPos{idx: typeEnd.idx, col: typeEnd.col + 1}, limit)
-				if ok && (isArrowAt(lines, after) || lines[after.idx][after.col] == '{' || lines[after.idx][after.col] == '|' || lines[after.idx][after.col] == '&') {
-					p = textPos{idx: typeEnd.idx, col: typeEnd.col}
-					continue
-				}
-				shape, ok := shapeFromBlock(lines, p)
-				return shape, false, ok
-			case ch == ';' || ch == ',' || ch == '=':
-				if depth == 0 {
-					return funcShape{}, false, false
-				}
+		if p.col >= len(line) {
+			p = textPos{idx: p.idx + 1}
+			continue
+		}
+		ch := line[p.col]
+		switch {
+		case ch == '=' && p.col+1 < len(line) && line[p.col+1] == '>':
+			if depth == 0 {
+				return shapeFromArrow(lines, p), true, true
+			}
+			p.col += 2 // `=>` inside a function type: skip the `>` so it is not read as a closer
+			continue
+		case ch == '(' || ch == '[' || ch == '<':
+			depth++
+		case ch == ')' || ch == ']' || ch == '>':
+			depth--
+		case ch == '{' && depth == 0:
+			// `{` is either an object type (`): { a: string } =>`) or the body.
+			typeEnd, ok := matchCloser(lines, p, limit)
+			if !ok {
+				return funcShape{}, false, false
+			}
+			after, ok := nextNonSpace(lines, textPos{idx: typeEnd.idx, col: typeEnd.col + 1}, limit)
+			if ok && (isArrowAt(lines, after) || lines[after.idx][after.col] == '{' || lines[after.idx][after.col] == '|' || lines[after.idx][after.col] == '&') {
+				p = after
+				continue
+			}
+			shape, ok := shapeFromBlock(lines, p)
+			return shape, false, ok
+		case ch == ';' || ch == ',' || ch == '=':
+			if depth == 0 {
+				return funcShape{}, false, false
 			}
 		}
-		p = textPos{idx: p.idx + 1}
+		p.col++
 	}
 	return funcShape{}, false, false
 }
