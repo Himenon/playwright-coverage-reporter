@@ -368,6 +368,8 @@ func ScanSource(relPath, workspaceProject string, src []byte) *model.FileCoverag
 
 // ScanWorkspace scans all matching source files under rootDir in parallel and returns
 // a map of Monorepo-relative POSIX paths to initialized 0% FileCoverage entries.
+// When the scanner panics on some files, it scans the rest and returns a *SourceScanError
+// naming every such file.
 func ScanWorkspace(rootDir string, res *workspace.Resolver, opts ScanOptions) (map[string]*model.FileCoverage, error) {
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
@@ -447,9 +449,10 @@ func ScanWorkspace(rootDir string, res *workspace.Resolver, opts ScanOptions) (m
 	close(jobs)
 
 	var (
-		mu     sync.Mutex
-		wg     sync.WaitGroup
-		result = make(map[string]*model.FileCoverage, len(candidatePaths))
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		result   = make(map[string]*model.FileCoverage, len(candidatePaths))
+		failures []SourceScanFailure
 	)
 
 	for i := 0; i < workers; i++ {
@@ -466,14 +469,21 @@ func ScanWorkspace(rootDir string, res *workspace.Resolver, opts ScanOptions) (m
 				if res != nil {
 					projID = res.ResolveProject(j.relPath)
 				}
-				fc := ScanSource(j.relPath, projID, src)
+				fc, failure := scanSourceRecover(j.relPath, projID, src)
 				mu.Lock()
-				result[j.relPath] = fc
+				if failure != nil {
+					failures = append(failures, *failure)
+				} else {
+					result[j.relPath] = fc
+				}
 				mu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
+	if err := newSourceScanError(failures); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 

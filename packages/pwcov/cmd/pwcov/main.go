@@ -584,6 +584,12 @@ func runMerge(args []string) error {
 				Include: splitGlobList(*include),
 				Exclude: splitGlobList(*exclude),
 			})
+			// A missing or unreadable --root only skips adding 0% files, but a file the scanner
+			// stopped on is a pwcov bug that must not silently leave the file out of the report.
+			var sourceScanErr *astgrid.SourceScanError
+			if errors.As(scanErr, &sourceScanErr) {
+				return scanErr
+			}
 			if scanErr == nil {
 				for p, fc := range scanned {
 					if _, exists := merged.Files[p]; !exists {
